@@ -285,7 +285,7 @@ return view.extend({
 			'<a href="https://www.natfrp.com/remote/v2" target="_blank" rel="noopener noreferrer">远程管理</a>' +
 			_('。'));
 		o.rmempty = true;
-		o.placeholder = '29908344';
+		o.placeholder = _('例如 12345678');
 
 		o = s.option(form.Flag, 'check_update', _('自动检查更新'),
 			_('每周检查一次启动器更新，下载更新会占用路由器存储空间。'));
