@@ -562,7 +562,14 @@ return view.extend({
 		this.pendingToken = null;
 
 		return this.handleSave(ev).then(function () {
-			return uci.apply();
+			/* rpcd 的 uci/apply 在 session 没有 uci 变更时返回 NO_DATA(5)：
+			   例如只改「访问密钥」（不走 uci）就点「保存并应用」。
+			   这不是失败，继续执行后面的 token 写入与 natfrpctl apply。 */
+			return uci.apply().catch(function (err) {
+				if (/ubus code 5\b/.test(String(err && err.message || err)))
+					return;
+				throw err;
+			});
 		}).then(function () {
 			/* 访问密钥不走 uci：保存后立刻写进 config.json */
 			var tok = self.pendingToken;
