@@ -7,6 +7,10 @@
 
 ### Changed
 
+- CI 下载加固：大文件 curl 统一加 `--http1.1 --retry 5~8 --retry-all-errors`，
+  SDK 再加 `-C -` 断点续传。原因：`downloads.openwrt.org` 走 HTTP/2 时偶发
+  `curl: (92) HTTP/2 stream was not closed cleanly: PROTOCOL_ERROR`，而 `--retry`
+  默认不重试协议错误（`build-apk` run #25 就是这么红的）。
 - CI 获取守护进程二进制改为「CDN 优先、仓库存档兜底」：`vendor/blobs/` 内置解包后的
   `natfrp-service` / `natfrp-frpc`，CDN 拉取或解包失败时自动回退，并始终按
   `scripts/vendor-sha256.txt` 校验；存档损坏或与钉死值不符会直接失败。
