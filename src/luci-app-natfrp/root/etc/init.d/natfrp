@@ -21,16 +21,40 @@ log_err() {
 	_log "err" "$1"
 }
 
+# 校验二进制与本机架构匹配。结果按 inode/大小/mtime 缓存到 /tmp，
+# 避免每次 start/reload 都 fork 一个 20MB 的守护进程（旧实现每轮都跑一次）。
+verify_binary() {
+	local stamp cache=/tmp/natfrp-service.ok
+	[ -x "$SERVICE_PATH" ] || return 1
+	stamp=$(stat -c '%i:%s:%Y' "$SERVICE_PATH" 2>/dev/null)
+	[ -n "$stamp" ] || return 1
+	if [ "$(cat "$cache" 2>/dev/null)" = "$stamp" ]; then
+		return 0
+	fi
+	if NATFRP_SERVICE_WD="$SERVICE_CWD" "$SERVICE_PATH" --help 2>/dev/null | grep -q natfrp-service; then
+		echo "$stamp" >"$cache"
+		return 0
+	fi
+	rm -f "$cache"
+	return 1
+}
+
 start_instance() {
 	[ "$1" = "main" ] || return
 	[ "$CONFIG_main_enabled" = "1" ] || return
 
-	mkdir -p "$SERVICE_CWD"
+	# 0700：目录里放 token、口令与证书私钥
+	mkdir -p -m 700 "$SERVICE_CWD"
 
-	if ! NATFRP_SERVICE_WD="$SERVICE_CWD" "$SERVICE_PATH" --help 2>/dev/null | grep -q natfrp-service; then
+	if ! verify_binary; then
 		log_err "invalid executable, make sure you installed correct arch [$(uname -m)]"
 		return 1
 	fi
+
+	# 刷机/升级后 config.json 可能不在保留清单里（已补 keep.d，这里再兜一层）：
+	# 必须先 restore 再 render，否则 render 会把"文件不存在"当成全新安装，
+	# 生成一份空 token 的配置并顺手覆盖快照，等于把恢复机会也毁掉。
+	"$CTL" restore >/dev/null 2>&1 || true
 
 	# 由 natfrpctl 把 uci 配置转换成守护进程配置（含密码派生），失败则不启动
 	if ! "$CTL" render >/dev/null; then
@@ -43,7 +67,10 @@ start_instance() {
 	procd_set_param respawn
 	procd_set_param stdout 1
 	procd_set_param stderr 1
-	procd_set_param file /etc/config/natfrp
+	# 注意：这里**不**用 `procd_set_param file /etc/config/natfrp`。
+	# 该参数会让 procd 在配置文件变化时自行重载，与 natfrpctl apply 里显式的
+	# reload 叠起来，一次保存要重启两三次（隧道反复瞬断），还会让两个
+	# render_config() 并发争抢写盘。重载时机统一交给 natfrpctl apply。
 
 	procd_set_param command "$SERVICE_PATH" --daemon --force-root
 
@@ -56,15 +83,33 @@ start_instance() {
 	procd_close_instance
 }
 
+# procd 的 stop 是异步的（ubus 下发信号后就返回），而这里没有 procd_wait_for_exit
+# 这种函数可用（/lib/functions/procd.sh 里并没有），所以直接盯二进制本身：
+# 不等旧实例退出就 start，会出现新旧两个进程抢同一个 WebUI 端口。
+wait_down() {
+	local tries=${1:-8} i=0
+	while [ "$i" -lt "$tries" ]; do
+		pidof "$SERVICE_PATH" >/dev/null 2>&1 || return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	log_err "旧实例 $tries 秒后仍在运行，仍继续启动（procd 会按 respawn 接管）"
+	return 0
+}
+
 reload_service() {
 	log_info "restarting natfrp-service"
 	stop
+	wait_down 8
 	start
 }
 
-# 关闭 WebUI TLS 时，明文入口由 natfrpctl relay 提供。
-# 注意 webui_tls 缺失时按「开启 TLS」处理：老配置没有这个键，若按 0 处理，
-# natfrpctl 会把守护进程挪到回环上，而这里又不启动 relay，页面就彻底打不开了。
+# 不再注册 uci 重载触发器（service_triggers）。
+# 原因：rpcd 每次 uci:apply 都会发 config.change 事件，触发 procd 异步 reload；
+# 而页面随后又会显式调 natfrpctl apply → 再一次 reload，两条通路互相穿插。
+# 现在重载时机只有一个来源：`natfrpctl apply`（页面「保存并应用」会自动调用）。
+# 命令行改配置请执行：uci commit natfrp && natfrpctl apply
+
 start_relay() {
 	tls=${CONFIG_main_webui_tls:-1}
 	port=${CONFIG_main_webui_port:-4101}
@@ -75,7 +120,7 @@ start_relay() {
 
 	# 明文入口与守护进程各占一个端口，端口太小时偏移量无处可用，两者会抢同一端口
 	if [ "$port" -le 1000 ] 2>/dev/null; then
-		log_err "webui_port=$port 太小的端口无法容纳明文入口（需大于 1000）"
+		log_err "webui_port=$port 太小，无法容纳明文入口（需大于 1000）"
 		# 不要 return 1：procd 会按 respawn 反复拉起，日志刷屏且毫无意义。
 		# 配置本身会被 natfrpctl apply/render 拒绝，这里只需不启动实例。
 		return 0
@@ -89,13 +134,8 @@ start_relay() {
 
 	procd_open_instance "webui-http"
 	procd_set_param respawn
-	procd_set_param file /etc/config/natfrp
 	procd_set_param command "$CTL" relay
 	procd_close_instance
-}
-
-service_triggers() {
-	procd_add_reload_trigger natfrp
 }
 
 start_service() {

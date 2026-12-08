@@ -9,7 +9,7 @@
 		},
 		"write": {
 			"file": {
-				"/usr/bin/natfrpctl": [ "exec" ]
+				"/usr/bin/natfrpctl-web": [ "exec" ]
 			},
 			"uci": [ "natfrp" ]
 		}

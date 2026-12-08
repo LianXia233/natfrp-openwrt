@@ -14,7 +14,10 @@
  *   2. 「保存并应用」时调用 natfrpctl apply，把配置交给守护进程并让服务生效。
  */
 
-var CTL = '/usr/bin/natfrpctl';
+/* 写入口白名单脚本。rpcd 的 file ACL 只认「文件 + exec」分不了实参，直接把
+   /usr/bin/natfrpctl 授权出去，有写权限的会话就能跑 `relay` —— 那是个永不退出
+   的监听进程，会把 rpcd 的 worker 一直占住。relay 只由 procd/root 调 natfrpctl。 */
+var CTL = '/usr/bin/natfrpctl-web';
 /* 只读入口：status 不含口令，因此只读账号也能安全轮询 */
 var CTL_RO = '/usr/bin/natfrpctl-status';
 var REMOTE_URL = 'https://www.natfrp.com/remote/v2';
@@ -64,10 +67,32 @@ function parseJson(raw) {
 	}
 }
 
-function readStatus() {
-	return fs.exec(CTL_RO, [ 'status' ]).then(function (res) {
+/* 统一「exec -> 取 stdout -> 解析 JSON」，失败或非法 JSON 一律 null */
+function execJson(path, args) {
+	return fs.exec(path, args).then(function (res) {
 		return parseJson(res ? String(res.stdout || '').trim() : '');
-	}).catch(function () {
+	});
+}
+
+/* 分清「没权限」和「rpcd 还没准备好」：前者重试毫无意义，白多 fork 一次 */
+function isDenied(err) {
+	/* PERMISSION_DENIED = 6。文案是 _() 翻译过的，数字码在 rpc.js 的格式串里不变 */
+	return ubusCode(err) === 6 ||
+		/permission|denied|acl/i.test(String((err && err.message) || err || ''));
+}
+
+/*
+ * rpc.js 抛出的错误只有 name/message，没有结构化的 code 字段（见 rpc.js 的
+ * L.raise('RPCError', '… failed with ubus code %d: %s')）。格式串本身不翻译，
+ * 后面的状态文案会被 _() 翻译，所以从 message 里抠数字码比匹配文案可靠。
+ */
+function ubusCode(err) {
+	var m = /ubus code (\d+)/i.exec(String((err && err.message) || err || ''));
+	return m ? parseInt(m[1], 10) : null;
+}
+
+function readStatus() {
+	return execJson(CTL_RO, [ 'status' ]).catch(function () {
 		return null;
 	});
 }
@@ -86,19 +111,18 @@ function readSecrets(attempt) {
 			: null;
 	};
 
-	return fs.exec(CTL, [ 'secrets' ]).then(function (res) {
-		var data = parseJson(res ? String(res.stdout || '').trim() : '');
+	return execJson(CTL, [ 'secrets' ]).then(function (data) {
 		if (data && data.ok === true)
 			return data;
 		return retry();
-	}).catch(function () {
-		return retry();
+	}).catch(function (err) {
+		/* 只读会话拿不到 secrets 是正常情况，别白等 700ms 再 fork 一次 */
+		return isDenied(err) ? null : retry();
 	});
 }
 
 function applySettings(forceRestart) {
-	return fs.exec(CTL, forceRestart ? [ 'apply', '--restart' ] : [ 'apply' ]).then(function (res) {
-		var data = parseJson(res ? String(res.stdout || '').trim() : '');
+	return execJson(CTL, forceRestart ? [ 'apply', '--restart' ] : [ 'apply' ]).then(function (data) {
 		if (!data || data.ok !== true)
 			throw new Error((data && data.error) || _('守护进程没有接受这次配置'));
 		return data;
@@ -168,9 +192,11 @@ return view.extend({
 		var view = this;
 		var m, s, o;
 
-		this.badgeEl = null;
-		this.webuiBtn = null;
-		this.copyBtn = null;
+		/* 待写入的明文凭据一律绕开 uci，保存时经 natfrpctl 直接落 /etc/natfrp。
+		   只读 LuCI 账号对整个 natfrp 包有 uci 读权限，落进 uci 就等于泄露。 */
+		this.pendingToken = null;
+		this.pendingWebuiPass = null;
+		this.pendingRemotePass = null;
 
 		m = new form.Map('natfrp', _('SakuraFrp 内网穿透'),
 			_('填写访问密钥后即可在服务端管理隧道；远程管理与 WebUI 需要额外设置密码。'));
@@ -196,6 +222,8 @@ return view.extend({
 		o.write = function (section_id, value) {
 			view.pendingToken = (value || '').trim();
 		};
+		/* 留空时 LuCI 走 remove()：置空即可。真要清除密钥请用卡片上的「清除访问密钥」。 */
+		o.remove = function () { view.pendingToken = ''; };
 
 		o = s.option(form.Flag, 'remote_mgmt', _('启用远程管理'),
 			_('允许在服务端网页远程操作路由器上的启动器。'));
@@ -203,10 +231,17 @@ return view.extend({
 		o.default = '0';
 
 		o = s.option(form.Value, 'remote_mgmt_pass', _('E2E 密码'),
-			_('至少 8 个字符。留空则首次启用时自动生成随机密码，已有密码时保持不变。'));
+			_('至少 8 个字符。留空则首次启用时自动生成随机密码，已有密码时保持不变。') +
+			'<br/>' + _('口令经 natfrpctl set-pass 直接写 /etc/natfrp，不落 UCI；当前口令见上方卡片。'));
 		o.password = true;
 		o.rmempty = true;
 		o.depends('remote_mgmt', '1');
+		/* 明文绝不进 uci：只读 LuCI 账号对整个 natfrp 包有 uci 读权限 */
+		o.cfgvalue = function () { return ''; };
+		o.write = function (section_id, value) {
+			view.pendingRemotePass = (value || '').trim();
+		};
+		o.remove = function () { /* 留空＝不修改，也不允许被 unset 掉 */ };
 		o.placeholder = _('至少 8 个字符');
 		o.validate = function (section_id, value) {
 			if (!value)
@@ -219,12 +254,14 @@ return view.extend({
 		o.rmempty = false;
 		o.default = '0';
 		o.depends('remote_mgmt', '1');
+		o.retain = true;
 
 		o = s.option(form.Flag, 'remote_allow_update', _('允许远程触发更新'),
 			_('远程管理连接建立后，是否允许从服务端网页触发本机启动器更新。默认关闭。'));
 		o.rmempty = false;
 		o.default = '0';
 		o.depends('remote_mgmt', '1');
+		o.retain = true;
 
 		o = s.option(form.Flag, 'webui', _('启用 WebUI'),
 			_('在本机启动启动器自带的图形界面，可独立于服务端使用。'));
@@ -235,11 +272,13 @@ return view.extend({
 		o.rmempty = false;
 		o.default = '1';
 		o.depends('webui', '1');
+		o.retain = true;
 
 		o = s.option(form.Value, 'webui_port', _('监听端口'));
 		o.default = '4101';
 		o.rmempty = true;
 		o.depends('webui', '1');
+		o.retain = true;
 		o.placeholder = '4101';
 		o.validate = function (section_id, value) {
 			if (!value)
@@ -264,12 +303,36 @@ return view.extend({
 		o.rmempty = true;
 		o.depends('webui', '1');
 		o.placeholder = '0.0.0.0';
+		o.retain = true;
+
+		o = s.option(form.Value, 'webui_cert_name', _('证书固定域名'),
+			_('可选：给自签名证书额外写一个域名 SAN。通配监听时证书会包含当前所有私网地址，'
+			+ 'LAN 地址一变就要重新导证书；填上这个域名（需自己在 DNS 里指向路由器）就能一直用域名访问。'));
+		o.rmempty = true;
+		o.depends('webui', '1');
+		o.depends('webui_tls', '1');
+		o.retain = true;
+		o.placeholder = 'frp.home.lan';
+		o.validate = function (section_id, value) {
+			if (!value)
+				return true;
+			if (!/^[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?)*$/.test(value)
+				|| value.length > 253)
+				return _('只能是合法域名（字母、数字、连字符，用点分隔）');
+			return true;
+		};
 
 		o = s.option(form.Value, 'webui_pass', _('连接密码'),
-			_('打开 WebUI 时需要输入，至少 8 个字符。留空则首次启用时自动生成随机密码，已有密码时保持不变。'));
+			_('打开 WebUI 时需要输入，至少 8 个字符。留空则首次启用时自动生成随机密码，已有密码时保持不变。') +
+			'<br/>' + _('口令经 natfrpctl set-pass 直接写 config.json，不落 UCI；当前口令见上方卡片。'));
 		o.password = true;
 		o.rmempty = true;
 		o.depends('webui', '1');
+		o.cfgvalue = function () { return ''; };
+		o.write = function (section_id, value) {
+			view.pendingWebuiPass = (value || '').trim();
+		};
+		o.remove = function () { /* 留空＝保持不变 */ };
 		o.placeholder = _('至少 8 个字符');
 		o.validate = function (section_id, value) {
 			if (!value)
@@ -291,6 +354,7 @@ return view.extend({
 			_('每周检查一次启动器更新，下载更新会占用路由器存储空间。'));
 		o.rmempty = true;
 		o.depends('webui', '1');
+		o.retain = true;
 
 		var card = this.renderCard();
 
@@ -344,6 +408,37 @@ return view.extend({
 			})
 		}, [ _('复制连接密码') ]);
 
+		/* set-token --clear 以前只有后端实现了，页面没有入口，想注销密钥只能进 SSH */
+		this.clearBtn = E('button', {
+			'class': 'btn cbi-button nf-btn',
+			'type': 'button',
+			'title': _('清空后本机不再持有访问密钥，所有隧道会断开'),
+			'click': ui.createHandlerFn(this, function () {
+				return ui.showModal(_('确认清除访问密钥？'), [
+					E('p', {}, _('本机 /etc/natfrp/config.json 里的密钥将被清空，正在运行的隧道会断开。此操作不可撤销。')),
+					E('div', { 'class': 'right' }, [
+						E('button', { 'class': 'btn cbi-button', 'click': ui.hideModal }, _('取消')),
+						E('button', {
+							'class': 'btn cbi-button cbi-button-negative',
+							'click': ui.createHandlerFn(this, function () {
+								ui.hideModal();
+								return execJson(CTL, [ 'set-token', '--clear' ]).then(function (data) {
+									if (!data || data.ok !== true)
+										throw new Error((data && data.error) || _('清除失败'));
+									return applySettings(true);
+								}).then(function () {
+									window.location.reload();
+								}).catch(function (err) {
+									ui.addNotification(null, E('p', _('清除访问密钥失败：%s')
+										.format(err && err.message ? err.message : err)), 'error');
+								});
+							})
+						}, _('确认清除'))
+					])
+				]);
+			})
+		}, [ _('清除访问密钥') ]);
+
 		this.certBtn = E('button', {
 			'class': 'btn cbi-button nf-cert',
 			'type': 'button',
@@ -351,8 +446,7 @@ return view.extend({
 			'click': ui.createHandlerFn(this, function () {
 				var self = this;
 
-				return fs.exec(CTL, [ 'webui-cert' ]).then(function (res) {
-					var data = parseJson(res ? String(res.stdout || '').trim() : '');
+				return execJson(CTL, [ 'webui-cert' ]).then(function (data) {
 					if (!data || data.ok !== true || !data.pem)
 						throw new Error((data && data.error) || _('读取证书失败'));
 
@@ -381,7 +475,7 @@ return view.extend({
 
 		var body = E('div', { 'class': 'nf-hero-body' }, [
 			head,
-			E('div', { 'class': 'nf-hero-actions' }, [ this.webuiBtn, this.copyBtn ])
+			E('div', { 'class': 'nf-hero-actions' }, [ this.webuiBtn, this.copyBtn, this.clearBtn ])
 		]);
 
 		var foot = E('div', { 'class': 'nf-hero-foot' }, [
@@ -499,6 +593,10 @@ return view.extend({
 				caps.push(_('禁止改配置'));
 			if (remote.allow_update === false)
 				caps.push(_('禁止触发更新'));
+			/* 关掉再打开远程管理会只剩派生密钥、明文口令丢失：
+			   后端已能自动补齐，这里仍要明确告诉用户「必须重新设置一次」 */
+			if (remote.pass_mismatch)
+				caps.unshift(_('口令与密钥已失配，请重新设置 E2E 密码'));
 			this.hintEl.textContent = (running
 				? _('跳到 natfrp 远程管理页，用下方的远程管理密码连接。')
 				: _('启动器未运行，远程管理需要服务在线。'))
@@ -523,10 +621,15 @@ return view.extend({
 
 		this.certBtn.style.display = (webuiReady && webui.tls !== false) ? '' : 'none';
 
+		/* 没有密钥时不必给清除按钮 */
+		this.clearBtn.style.display = (st && st.token_set) ? '' : 'none';
+
 		this.remoteRow.style.display = remote.enabled ? '' : 'none';
-		this.remotePassEl.textContent = secretsOk
-			? ((sec && sec.remote_pass) || _('未保存'))
-			: secretsHint;
+		this.remotePassEl.textContent = !secretsOk
+			? secretsHint
+			: ((sec && sec.remote_pass) || (remote.pass_mismatch
+				? _('已失配，重新保存一次即可生成新口令')
+				: _('未保存')));
 		if (secretsOk && sec && sec.remote_pass)
 			this.remoteCopyBtn.removeAttribute('disabled');
 		else
@@ -559,42 +662,65 @@ return view.extend({
 	 */
 	handleSaveApply: function (ev) {
 		var self = this;
+		var saveDialogShown = false;
+
 		this.pendingToken = null;
+		this.pendingWebuiPass = null;
+		this.pendingRemotePass = null;
 
 		return this.handleSave(ev).then(function () {
-			/* rpcd 的 uci/apply 在 session 没有 uci 变更时返回 NO_DATA(5)：
-			   例如只改「访问密钥」（不走 uci）就点「保存并应用」。
-			   这不是失败，继续执行后面的 token 写入与 natfrpctl apply。 */
+			/* rpcd 的 uci:apply 在本会话没有待提交内容时返回 NO_DATA(5)，会话没建到
+			   savedir 时返回 NOT_FOUND(4)：例如只改了「访问密钥」或口令（都不走 uci）。
+			   这不是失败，要放行继续往下走；其余错误码必须中断。 */
 			return uci.apply().catch(function (err) {
-				if (/ubus code 5\b/.test(String(err && err.message || err)))
+				var code = ubusCode(err);
+				if (code === 4 || code === 5)
 					return;
 				throw err;
 			});
+		}, function (err) {
+			/* form.Map.save() 失败时自己已经弹过 "Save error" 模态框，
+			   末尾不要再叠一条同义通知（同一错误两处提示，用户会以为是两个问题） */
+			saveDialogShown = true;
+			throw err;
 		}).then(function () {
-			/* 访问密钥不走 uci：保存后立刻写进 config.json */
+			/* 三个凭据都不经过 uci：密钥→set-token，两个口令→set-pass。
+			   任一次写入失败都必须中断，不能假装「已应用」。 */
+			var jobs = [];
 			var tok = self.pendingToken;
-			self.pendingToken = null;
-			if (!tok)
-				return null;
+			var wp = self.pendingWebuiPass;
+			var rp = self.pendingRemotePass;
+			self.pendingToken = self.pendingWebuiPass = self.pendingRemotePass = null;
 
-			return fs.exec(CTL, [ 'set-token', tok ]).then(function (res) {
-				var data = parseJson(res ? String(res.stdout || '').trim() : '');
-				if (!data || data.ok !== true)
-					throw new Error((data && data.error) || _('访问密钥保存失败'));
-				return data;
-			});
-		}).then(function (tokenRes) {
-			/* 只改 token 时配置内容前后一致，必须要求 apply 强制重载 */
-			return applySettings(!!tokenRes);
+			if (tok)
+				jobs.push(execJson(CTL, [ 'set-token', tok ])
+					.then(function (d) { if (!d || d.ok !== true) throw new Error((d && d.error) || _('访问密钥保存失败')); }));
+			if (wp)
+				jobs.push(execJson(CTL, [ 'set-pass', 'webui', wp ])
+					.then(function (d) { if (!d || d.ok !== true) throw new Error((d && d.error) || _('WebUI 口令保存失败')); }));
+			if (rp)
+				jobs.push(execJson(CTL, [ 'set-pass', 'remote', rp ])
+					.then(function (d) { if (!d || d.ok !== true) throw new Error((d && d.error) || _('E2E 口令保存失败')); }));
+
+			self.forceRestart = !!(tok || wp || rp);
+			return jobs.length ? Promise.all(jobs) : null;
+		}).then(function () {
+			/* 只改凭据时 config.json 内容前后一致（新值已写入），必须强制重载 */
+			var force = self.forceRestart;
+			self.forceRestart = false;
+			return applySettings(force);
 		}).then(function (res) {
 			var restarted = !!(res && res.restarted);
 			ui.addNotification(null, E('p', restarted
 				? _('配置已应用，服务已重启。')
 				: _('配置已更新。')), 'info');
 
-			/* 留一点时间让提示可见，再刷新页面读取新状态 */
-			setTimeout(function () { window.location.reload(); }, 700);
+			/* 700ms 根本来不及看清提示就被 reload 冲掉，留足一瞬 */
+			setTimeout(function () { window.location.reload(); }, 1800);
 		}).catch(function (err) {
+			self.forceRestart = false;
+			if (saveDialogShown)
+				return;
 			ui.addNotification(null,
 				E('p', _('应用配置失败：%s').format(err && err.message ? err.message : err)), 'error');
 		});

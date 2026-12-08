@@ -8,20 +8,24 @@ on:
   workflow_dispatch:
     inputs:
       openwrt_target:
-        description: 'OpenWrt target/subtarget（决定 SDK 与包架构）'
+        description: 'OpenWrt target/subtarget（决定 SDK）'
         required: false
         default: 'mediatek/filogic'
       arch:
-        description: 'OpenWrt ARCH'
+        description: 'OpenWrt ARCH（同时决定 rust 目标与产物命名）'
         required: false
         default: 'aarch64'
       blob_arch:
-        description: '守护进程二进制对应的架构名（arm64 / armv7 / amd64 ...）'
+        description: '守护进程二进制对应的架构名（arm64 / armv7 / amd64 / 386）'
         required: false
         default: 'arm64'
 
+# 顶层只给最小权限；只有发布用的 build job 需要写 Releases。
+# 说明：`jobs.<id>.permissions` 不推荐写表达式（解析器按固定枚举校验），
+# 所以这里直接声明 write；fork 发来的 pull_request 拿到的 GITHUB_TOKEN 本身
+# 就是只读的，发布步骤也已经用 if 排除掉 PR，不会因此扩大权限。
 permissions:
-  contents: write
+  contents: read
 
 # 同一分支/PR 有新提交时取消旧任务；发布任务不打断
 concurrency:
@@ -29,35 +33,97 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  TARGET_DIR: ${{ inputs.openwrt_target || 'mediatek/filogic' }}
-  OWRT_ARCH: ${{ inputs.arch || 'aarch64' }}
-  BLOB_ARCH: ${{ inputs.blob_arch || 'arm64' }}
-  RUST_TARGET: aarch64-unknown-linux-musl
   LAUNCHER_VERSION: 3.1.9
+  # 归档里只有 arm64 的兜底二进制；换架构时 CDN 挂了就没退路，提前说明
+  ARCHIVED_BLOB_ARCH: arm64
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
 
+      # ---------------------------------------------------------------- 参数
+      # OWRT_ARCH / BLOB_ARCH / TARGET_DIR / RUST_TARGET 必须成套：
+      # 以前 RUST_TARGET 写死 aarch64，而 arch 可以手填 x86_64，dispatch 一次就会
+      # 产出「名叫 natfrpctl-x86_64、实为 aarch64 ELF」的包，装到设备上直接起不来。
+      - name: 校验并推导构建参数
+        run: |
+          set -euo pipefail
+          arch='${{ inputs.arch || 'aarch64' }}'
+          blob='${{ inputs.blob_arch || 'arm64' }}'
+          target='${{ inputs.openwrt_target || 'mediatek/filogic' }}'
+
+          case "$arch" in
+            aarch64) rust=aarch64-unknown-linux-musl; want_blob=arm64; want_target=mediatek/filogic ;;
+            x86_64)  rust=x86_64-unknown-linux-musl;  want_blob=amd64; want_target=x86/64 ;;
+            arm)     rust=armv7-unknown-linux-musleabihf; want_blob=armv7; want_target=armsr/armv7 ;;
+            i386)    rust=i686-unknown-linux-musl;    want_blob=386;   want_target=x86/generic ;;
+            *) echo "::error::不支持的 arch=$arch（可选 aarch64/x86_64/arm/i386）"; exit 1 ;;
+          esac
+
+          if [ "$blob" != "$want_blob" ] || [ "$target" != "$want_target" ]; then
+            echo "::error::参数不成套：arch=$arch 应该配 blob_arch=$want_blob、openwrt_target=$want_target"
+            echo "::error::（当前 blob=$blob, target=$target）"
+            exit 1
+          fi
+
+          {
+            echo "OWRT_ARCH=$arch"
+            echo "BLOB_ARCH=$blob"
+            echo "TARGET_DIR=$target"
+            echo "RUST_TARGET=$rust"
+          } >> "$GITHUB_ENV"
+          echo "arch=$arch blob=$blob target=$target rust=$rust"
+
+      # ---------------------------------------------------------------- 前端
       - name: 使用 Node LTS
         uses: actions/setup-node@v7
         with:
           # 'current' 每次都可能换成新的大版本，产物不可复现；LTS 足够跑语法检查与自测
           node-version: 'lts/*'
+
       - name: 前端语法与兼容层自测
         run: |
           node -v
           node --check src/luci-app-natfrp/htdocs/luci-static/resources/view/natfrp/main.js
           node scripts/test-inject.js
 
+      - name: 检查 init 脚本与 shell 脚本
+        run: |
+          set -euo pipefail
+          # busybox sh 与 dash 都比 bash 严格，用 dash 跑 -n 更容易发现语法问题
+          for f in src/luci-app-natfrp/root/etc/init.d/natfrp \
+                   src/luci-app-natfrp/root/usr/bin/natfrpctl-status \
+                   src/luci-app-natfrp/root/usr/bin/natfrpctl-web \
+                   scripts/build.sh scripts/deploy.sh; do
+            dash -n "$f" && echo "syntax ok: $f"
+          done
+          # 归档 "." 会把 mktemp 的 0700 应用到远端 /，禁止再出现这种写法
+          if grep -n 'tar -cf - -C "\$stage" \.' scripts/deploy.sh; then
+            echo "::error::deploy.sh 不允许归档 \".\"（会改写设备根目录权限）"
+            exit 1
+          fi
+
+      - name: 校验 LuCI 元数据 JSON
+        run: |
+          python3 - <<'PY'
+          import json, sys
+          for f in ("src/luci-app-natfrp/root/usr/share/luci/menu.d/luci-app-natfrp.json",
+                    "src/luci-app-natfrp/root/usr/share/rpcd/acl.d/luci-app-natfrp.json"):
+              json.load(open(f, encoding="utf-8"))
+              print("json ok", f)
+          PY
+
+      # ---------------------------------------------------------------- Rust
       - name: 使用最新稳定版 Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ env.RUST_TARGET }}
-          components: rustfmt
+          components: rustfmt, clippy
 
       - name: 缓存 Cargo 依赖与构建产物
         uses: actions/cache@v4
@@ -70,22 +136,43 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: Rust 格式检查
+      # 与 scripts/build.sh 共用同一套命令，避免「CI 绿、本地构建方式已经不一样」
+      - name: Rust 自检（fmt / clippy / 单元测试）
         run: cd rust && cargo fmt --all -- --check
+
+      - name: Clippy（零告警门禁）
+        run: cd rust && cargo clippy --all-targets --locked -- -D warnings
+
+      - name: 单元测试
+        run: cd rust && cargo test --locked
 
       - name: 用官方 Rust 工具链编译 natfrpctl
         run: |
+          set -euo pipefail
           rustc -V
           cargo -V
           cd rust
-          cargo test --locked
+          # -C linker=rust-lld + link-self-contained：不依赖宿主机的 clang/gcc 与 musl 头文件，
+          # 换成别的 musl 目标时也不用先装交叉工具链，请勿随意删改。
           RUSTFLAGS="-C link-self-contained=yes -C linker=rust-lld" \
             cargo build --release --locked --target "$RUST_TARGET"
           mkdir -p ../src/luci-app-natfrp/files
-          cp "target/$RUST_TARGET/release/natfrpctl" "../src/luci-app-natfrp/files/natfrpctl-$OWRT_ARCH"
-          strip "../src/luci-app-natfrp/files/natfrpctl-$OWRT_ARCH" || true
-          file "../src/luci-app-natfrp/files/natfrpctl-$OWRT_ARCH"
+          cp "target/$RUST_TARGET/release/natfrpctl" \
+             "../src/luci-app-natfrp/files/natfrpctl-$OWRT_ARCH"
 
+      - name: 冒烟检查产物架构（防止名字对、内容错）
+        run: |
+          set -euo pipefail
+          f="src/luci-app-natfrp/files/natfrpctl-$OWRT_ARCH"
+          file "$f"
+          # ELF e_machine 偏移 18（小端 2 字节）：0xB7=AArch64、0x3E=x86-64、0x28=ARM、0x03=i386
+          machine=$(python3 -c "import struct,sys;d=open('$f','rb').read(20);print(hex(struct.unpack_from('<H',d,18)[0]))")
+          case "$OWRT_ARCH:$machine" in
+            aarch64:0xb7|x86_64:0x3e|arm:0x28|i386:0x3) echo "架构匹配：$OWRT_ARCH <- $machine" ;;
+            *) echo "::error::$f 的 ELF 机器码是 $machine，与 arch=$OWRT_ARCH 不符"; exit 1 ;;
+          esac
+
+      # ------------------------------------------------------------ 二进制
       - name: 校验仓库存档的兜底二进制
         run: |
           set -euo pipefail
@@ -136,6 +223,10 @@ jobs:
                /tmp/vendor/extract/usr/bin/natfrp-frpc /tmp/vendor/ || return 1
           }
           if ! fetch_cdn; then
+            if [ "$BLOB_ARCH" != "$ARCHIVED_BLOB_ARCH" ]; then
+              echo "::error::CDN 拉取失败，且没有 $BLOB_ARCH 的仓库存档（只有 $ARCHIVED_BLOB_ARCH）"
+              exit 1
+            fi
             source_kind=archive
             echo "::warning::CDN 拉取失败，改用仓库存档 vendor/blobs/$BLOB_ARCH"
             cp "vendor/blobs/$BLOB_ARCH/natfrp-service" \
@@ -165,6 +256,7 @@ jobs:
              "src/luci-app-natfrp/files/blobs/$BLOB_ARCH/"
           ls -l "src/luci-app-natfrp/files/blobs/$BLOB_ARCH"
 
+      # ---------------------------------------------------------------- SDK
       - name: 下载最新 OpenWrt SDK
         run: |
           set -euo pipefail
@@ -192,10 +284,30 @@ jobs:
           find bin -name 'luci-app-natfrp-*.apk' -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
           ls -l "$GITHUB_WORKSPACE/out"
 
+      # 打包成功不等于装得上：核对 APK 元数据里的架构与文件清单
+      - name: 冒烟检查 APK 内容
+        run: |
+          set -euo pipefail
+          apk=$(ls out/*.apk | head -1)
+          test -n "$apk" || { echo "::error::没有产出 APK"; exit 1; }
+          echo "== 包内文件"
+          tar -xzO -f "$apk" data.tar.gz | tar -tz | sort | tee /tmp/apk-files.txt
+          echo "== 控制信息"
+          tar -xzO -f "$apk" control.tar.gz | tar -xO ./control 2>/dev/null | head -20 || true
+          for need in ./usr/bin/natfrpctl ./usr/bin/natfrpctl-status ./usr/bin/natfrpctl-web \
+                     ./usr/bin/natfrp-service ./etc/init.d/natfrp \
+                     ./lib/upgrade/keep.d/luci-app-natfrp \
+                     ./usr/share/rpcd/acl.d/luci-app-natfrp.json \
+                     ./www/luci-static/resources/view/natfrp/main.js; do
+            grep -qx "$need" /tmp/apk-files.txt || { echo "::error::APK 缺少 $need"; exit 1; }
+          done
+          echo "== 架构"
+          grep -m1 -a "^a:" "$apk" | strings | head -1 || true
+
       - name: 上传产物
         uses: actions/upload-artifact@v7
         with:
-          name: natfrp-apk-${{ inputs.arch || 'aarch64' }}
+          name: natfrp-apk-${{ env.OWRT_ARCH }}
           path: out/*.apk
           if-no-files-found: error
 
@@ -222,5 +334,5 @@ jobs:
             **WebUI 默认走 HTTPS**（自签名证书，页面有「下载证书」按钮）。需要明文入口时
             在页面关闭 TLS，并确认设备装了 `openssl-util`（包依赖已声明）。
 
-            **从官方 3.1.9 升级前请先备份 `/etc/natfrp/config.json`**：官方包的 pre-deinstall
-            会 `rm -rf /etc/natfrp`，而 token 只保存在这个文件里。
+            **凭据保存在 `/etc/natfrp`（0700/0600），已加入 sysupgrade 保留清单**；
+            访问密钥与两个口令都不再写进 `/etc/config/natfrp`。

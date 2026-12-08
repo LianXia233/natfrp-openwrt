@@ -1,0 +1,6 @@
+/etc/natfrp/config.json
+/etc/natfrp/config.json.bak
+/etc/natfrp/remote_pass
+/etc/natfrp/webui.crt
+/etc/natfrp/webui.key
+/etc/natfrp-config.snapshot

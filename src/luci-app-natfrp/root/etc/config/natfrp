@@ -17,3 +17,16 @@ config natfrp 'main'
 	# 默认走 HTTPS（natfrpctl 生成带 SAN、825 天的证书，页面提供「下载证书」按钮）；
 	# 改成 0 会切换成明文入口，口令将以明文传输，仅建议在可信内网使用。
 	option webui_tls '1'
+
+	# 可选：给证书额外固定一个域名 SAN（例如 frp.home.lan）。
+	# 通配监听时本机私网地址会被逐个写进 SAN，LAN 地址一变就得重签、重导证书；
+	# 填了这个名字就可以一直用域名访问（需要自己在 DNS 里把它指到路由器）。
+	# option webui_cert_name ''
+
+	# 注意：访问密钥(token)、WebUI 连接口令、远程管理 E2E 口令都**不放在这里**。
+	# 它们由 natfrpctl set-token / set-pass 直接写 /etc/natfrp（0600），
+	# 因为只读 LuCI 账号对整个 natfrp 包有 uci 读权限，落进 uci 就等于泄露。
+	#
+	# 改完本文件（或页面保存）后，用一条命令让配置生效：
+	#     uci commit natfrp && natfrpctl apply
+	# procd 不再注册 uci 重载触发器，避免与 natfrpctl apply 的重载互相穿插重复重启。

@@ -1,0 +1,18 @@
+#!/bin/sh
+# natfrpctl 的「写入口」白名单。
+#
+# rpcd 的 file ACL 只能按「文件 + exec」授权，无法区分实参。若把 /usr/bin/natfrpctl
+# 整个授权出去，任何有写权限的 LuCI 会话都能执行 `natfrpctl relay` —— 那是一个永不
+# 退出的监听进程，会把 rpcd 的 worker 一直占住（file.exec 有超时，但期间整站 RPC 都会
+# 变慢）。所以这里只放行页面真正需要的子命令，`relay` / `restore` 只能由 procd 或 root
+# 直接调用 natfrpctl。
+
+case "$1" in
+	status | version | secrets | set-token | set-pass | apply | render | webui-cert)
+		exec /usr/bin/natfrpctl "$@"
+		;;
+	*)
+		echo '{"ok":false,"error":"该入口仅允许 status/version/secrets/set-token/set-pass/apply/render/webui-cert"}'
+		exit 1
+		;;
+esac
