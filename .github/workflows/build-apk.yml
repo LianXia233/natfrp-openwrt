@@ -258,13 +258,14 @@ jobs:
           ls -l "src/luci-app-natfrp/files/blobs/$BLOB_ARCH"
 
       # ---------------------------------------------------------------- SDK
-      # 踩过的坑（run #25/#26）：SDK 几十 MB，downloads.openwrt.org 走 HTTP/2 时会
-      # “下一段就断”（curl: (92) PROTOCOL_ERROR），而 --retry 默认不重试协议错误；
-      # 就算重试，不断流的连接也不会主动放弃，能卡到 job 超时。因此：
-      #   1) --http1.1 避开 HTTP/2 帧问题
-      #   2) --speed-limit/--speed-time + --max-time 把“卡死”强制熔断，重试才有意义
-      #   3) 多个镜像轮流试（官方 / 官方 CDN / USTC；TUNA 不同步 snapshots，实测拿不到）
-      #   4) 下完先 tar --zstd -t 验完整性，半截包不会进下一步白跑一轮 SDK
+      # 踩过的坑（run #25/#26/#27）：SDK 实际有 **270MB**（不是几十 MB），
+      # downloads.openwrt.org 偶发两种坏状态：
+      #   a) HTTP/2 帧错误  curl: (92) PROTOCOL_ERROR —— --retry 默认不重试协议错误
+      #   b) 连接不断但速度跳到几十 KB/s —— 不熔断就能卡到 job 超时
+      # 正常拉完只要 57s（run #24），所以卡在 10 分钟肯定不是“包大”而是链路坏了。
+      # 应对：--http1.1 避开帧错误 + --speed-limit/--speed-time 熔断 +
+      # -C - 断点续传（熔断后从断点继续而不是从头下，270MB 上这是关键）
+      # + 三镜像轮流 + 下完先验完整性（TUNA 不同步 snapshots，实测拿不到）。
       - name: 下载最新 OpenWrt SDK
         run: |
           set -euo pipefail
@@ -274,6 +275,7 @@ jobs:
             "https://downloads.cdn.openwrt.org/$sub"
             "https://mirrors.ustc.edu.cn/openwrt/$sub"
           )
+          deadline=$(( $(date +%s) + 1200 ))   # 整个步骤最多 20 分钟，不给 job 白烧 60 分钟
           for base in "${mirrors[@]}"; do
             sdk=$(curl -fsSL --http1.1 --retry 3 --retry-all-errors \
                    --connect-timeout 15 --max-time 60 "$base" \
@@ -283,25 +285,29 @@ jobs:
               continue
             fi
             echo "候选：$base$sdk"
-            for try in 1 2; do
-              rm -f /tmp/sdk.tar.zst
-              if curl -fL --http1.1 --connect-timeout 15 --max-time 300 \
-                   --speed-limit 51200 --speed-time 30 \
-                   -o /tmp/sdk.tar.zst "$base$sdk"; then
-                if tar --zstd -tf /tmp/sdk.tar.zst >/dev/null 2>&1; then
-                  echo "SDK 就绪：$(du -h /tmp/sdk.tar.zst | cut -f1)"
-                  mkdir -p /opt/sdk
-                  tar --zstd -xf /tmp/sdk.tar.zst -C /opt/sdk --strip-components=1
-                  echo "SDK_DIR=/opt/sdk" >> "$GITHUB_ENV"
-                  exit 0
-                fi
-                echo "  包不完整（解包校验失败），换下一个镜像重试"
-              else
-                echo "  下载中断（err $?），换下一个镜像重试"
+            rm -f /tmp/sdk.tar.zst
+            for try in 1 2 3 4 5; do
+              [ "$(date +%s)" -lt "$deadline" ] || { echo "超过 20 分钟预算，换镜像/放弃"; break; }
+              # -C - ：上一轮熔断后从断点续传；curl 对已完整的文件不会重复拉
+              rc=0
+              info=$(curl -fL --http1.1 --connect-timeout 15 --max-time 300 \
+                       --speed-limit 51200 --speed-time 30 \
+                       --write-out 'HTTP %{http_code} 本次 %{size_download}B' \
+                       --silent --show-error \
+                       -C - -o /tmp/sdk.tar.zst "$base$sdk") || rc=$?
+              have=$(stat -c '%s' /tmp/sdk.tar.zst 2>/dev/null || echo 0)
+              echo "  第 $try 次：curl rc=$rc  ${info:-无响应} 本地累计 $have 字节"
+              if tar --zstd -tf /tmp/sdk.tar.zst >/dev/null 2>&1; then
+                echo "SDK 完整可用（$have 字节）"
+                mkdir -p /opt/sdk
+                tar --zstd -xf /tmp/sdk.tar.zst -C /opt/sdk --strip-components=1
+                echo "SDK_DIR=/opt/sdk" >> "$GITHUB_ENV"
+                exit 0
               fi
+              sleep 3
             done
           done
-          echo "::error::所有镜像都没能拿到可用的 SDK"
+          echo "::error::所有镜像都没能拿到完整可用的 SDK（上游可能在降级）"
           exit 1
 
       - name: 编译 APK

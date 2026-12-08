@@ -11,9 +11,11 @@
   `downloads.openwrt.org` 走 HTTP/2 时偶发 `curl: (92) HTTP/2 stream was not closed
   cleanly: PROTOCOL_ERROR`，而 `--retry` 默认不重试协议错误（`build-apk` run #25
   就是这么红的，run #26 又卡在同一个位置 14 分钟）。
-- CI 的 SDK 下载改为「三镜像轮流 + 卡死熔断 + 完整性校验」：`--speed-limit 51200
-  --speed-time 30 --max-time 300` 让不断流的连接能被强制放弃，镜像顺序为官方 /
-  官方 CDN / USTC（TUNA 不同步 snapshots），下完先 `tar --zstd -t` 验完整再解包。
+- CI 的 SDK 下载改为「三镜像轮流 + 卡死熔断 + 断点续传 + 完整性校验」：实测 SDK 是
+  **270MB**（run #24 正常 57s 拉完），所以 `--speed-limit 51200 --speed-time 30`
+  熔断卡死连接、`-C -` 让每次重试从断点继续（否则永远从头下）、下完先
+  `tar --zstd -t` 验完整再解包，整步再给 20 分钟总预算，绝不白烧 60 分钟。
+  镜像顺序为官方 / 官方 CDN / USTC（TUNA 不同步 snapshots，实测列不到包）。
 - CI 获取守护进程二进制改为「CDN 优先、仓库存档兜底」：`vendor/blobs/` 内置解包后的
   `natfrp-service` / `natfrp-frpc`，CDN 拉取或解包失败时自动回退，并始终按
   `scripts/vendor-sha256.txt` 校验；存档损坏或与钉死值不符会直接失败。
