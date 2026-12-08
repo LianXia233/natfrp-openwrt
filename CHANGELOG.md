@@ -7,15 +7,19 @@
 
 ### Changed
 
-- CI 下载加固：大文件 curl 统一加 `--http1.1 --retry-all-errors`。原因：
-  `downloads.openwrt.org` 走 HTTP/2 时偶发 `curl: (92) HTTP/2 stream was not closed
-  cleanly: PROTOCOL_ERROR`，而 `--retry` 默认不重试协议错误（`build-apk` run #25
-  就是这么红的，run #26 又卡在同一个位置 14 分钟）。
-- CI 的 SDK 下载改为「三镜像轮流 + 卡死熔断 + 断点续传 + 完整性校验」：实测 SDK 是
-  **270MB**（run #24 正常 57s 拉完），所以 `--speed-limit 51200 --speed-time 30`
-  熔断卡死连接、`-C -` 让每次重试从断点继续（否则永远从头下）、下完先
-  `tar --zstd -t` 验完整再解包，整步再给 20 分钟总预算，绝不白烧 60 分钟。
-  镜像顺序为官方 / 官方 CDN / USTC（TUNA 不同步 snapshots，实测列不到包）。
+- CI 的 SDK 下载改用 [FluxDown](https://github.com/zerx-lab/FluxDown) 分段下载器
+  （`scripts/fetch-sdk.sh`），替代原先的 curl 单流方案。原因：SDK 实测 **270MB**，
+  `downloads.openwrt.org` 偶发两种坏状态——HTTP/2 帧错误（`curl: (92)`，run #25）
+  和「连接不断但速度掉到几十 KB/s」的坏链路（run #26/#27）；curl 单流 + 断点续传
+  仍会在同一位置反复红。FluxDown 的多分段并发 + 慢段接管让单条连接卡死不拖死整包，
+  Ubuntu runner 上实测 8 段拉满 270MB 可完整校验通过。
+  - CLI 版本（`0.6.10`）与 SHA-256 钉死，下载器本身纳入供应链校验；
+  - 外层保留三镜像轮流（官方 / 官方 CDN / USTC）、单镜像 600s 熔断、整步
+    1200s 总预算、下完 `tar --zstd -t` 验完整再解包，绝不白烧 60 分钟；
+  - 下载逻辑抽到 `scripts/fetch-sdk.sh`，CI 与本地跑同一份代码，并纳入
+    `dash -n` 语法检查。
+- CI 其余大文件下载（守护进程 ipk）仍加固：curl 统一加 `--http1.1 --retry-all-errors`
+  避开 HTTP/2 协议错误不被 `--retry` 重试的问题。
 - CI 获取守护进程二进制改为「CDN 优先、仓库存档兜底」：`vendor/blobs/` 内置解包后的
   `natfrp-service` / `natfrp-frpc`，CDN 拉取或解包失败时自动回退，并始终按
   `scripts/vendor-sha256.txt` 校验；存档损坏或与钉死值不符会直接失败。

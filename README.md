@@ -554,6 +554,7 @@ HOST=root@192.168.1.1 ./scripts/deploy.sh
 ├── scripts/                         # 本地编译、调试、测试向量与哈希清单
 │   ├── build.sh                     # 本地交叉编译辅助脚本
 │   ├── deploy.sh                    # 路由器设备直推免打包热调试脚本
+│   ├── fetch-sdk.sh                 # FluxDown 分段下载 OpenWrt SDK（CI/本地共用）
 │   ├── test-inject.js               # WebCrypto 垫片 61 组算法测试套件
 │   └── vendor-sha256.txt            # 官方守护进程与 frpc 二进制 SHA-256 钉死基线
 ├── vendor/
