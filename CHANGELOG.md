@@ -18,6 +18,11 @@
     1200s 总预算、下完 `tar --zstd -t` 验完整再解包，绝不白烧 60 分钟；
   - 下载逻辑抽到 `scripts/fetch-sdk.sh`，CI 与本地跑同一份代码，并纳入
     `dash -n` 语法检查。
+- CI 冒烟检查适配新 SDK 的 APK v3 格式：OpenWrt snapshots 换用 apk-tools 3.x
+  （`apk mkpkg`），产物是带签名的二进制容器（魔数 `ADBd`），不再是 gzip 包着
+  `data.tar.gz` 的老格式，旧的 `tar -xzO data.tar.gz` 会报 “not in gzip format”
+  （run #29）。改用同一 SDK 自带的 `apk extract --allow-untrusted --destination`
+  解包核对文件清单，并直接读包内 `natfrpctl` 的 ELF 机器码校验架构。
 - CI 其余大文件下载（守护进程 ipk）仍加固：curl 统一加 `--http1.1 --retry-all-errors`
   避开 HTTP/2 协议错误不被 `--retry` 重试的问题。
 - CI 获取守护进程二进制改为「CDN 优先、仓库存档兜底」：`vendor/blobs/` 内置解包后的

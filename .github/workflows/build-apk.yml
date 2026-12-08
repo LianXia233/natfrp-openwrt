@@ -284,25 +284,41 @@ jobs:
           find bin -name 'luci-app-natfrp-*.apk' -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
           ls -l "$GITHUB_WORKSPACE/out"
 
-      # 打包成功不等于装得上：核对 APK 元数据里的架构与文件清单
+      # 打包成功不等于装得上：解包 APK 核对文件清单与包内二进制架构。
+      # 新 SDK 用 apk-tools 3.x（apk mkpkg），产出的是带签名的 APK v3 二进制
+      # 容器（魔数 ADBd），不再是 gzip 包着 data.tar.gz 的老格式——旧的
+      # `tar -xzO data.tar.gz` 会报 “not in gzip format”（run #29 就是这么红的）。
+      # 用同一 SDK 自带的 apk 工具解包，本地/上游格式一致，不依赖宿主机版本。
       - name: 冒烟检查 APK 内容
         run: |
           set -euo pipefail
           apk=$(ls out/*.apk | head -1)
           test -n "$apk" || { echo "::error::没有产出 APK"; exit 1; }
-          echo "== 包内文件"
-          tar -xzO -f "$apk" data.tar.gz | tar -tz | sort | tee /tmp/apk-files.txt
-          echo "== 控制信息"
-          tar -xzO -f "$apk" control.tar.gz | tar -xO ./control 2>/dev/null | head -20 || true
-          for need in ./usr/bin/natfrpctl ./usr/bin/natfrpctl-status ./usr/bin/natfrpctl-web \
-                     ./usr/bin/natfrp-service ./etc/init.d/natfrp \
-                     ./lib/upgrade/keep.d/luci-app-natfrp \
-                     ./usr/share/rpcd/acl.d/luci-app-natfrp.json \
-                     ./www/luci-static/resources/view/natfrp/main.js; do
-            grep -qx "$need" /tmp/apk-files.txt || { echo "::error::APK 缺少 $need"; exit 1; }
+          APK_TOOL="$SDK_DIR/staging_dir/host/bin/apk"
+          test -x "$APK_TOOL" || { echo "::error::找不到 SDK 的 apk 工具：$APK_TOOL"; exit 1; }
+
+          echo "== 解包 APK"
+          rm -rf /tmp/apk-check && mkdir -p /tmp/apk-check
+          "$APK_TOOL" extract --allow-untrusted --destination /tmp/apk-check "$apk"
+          ( cd /tmp/apk-check && find . -type f | sort ) | tee /tmp/apk-files.txt
+
+          echo "== 关键文件清单"
+          for need in usr/bin/natfrpctl usr/bin/natfrpctl-status usr/bin/natfrpctl-web \
+                     usr/bin/natfrp-service usr/bin/natfrp-frpc etc/init.d/natfrp \
+                     lib/upgrade/keep.d/luci-app-natfrp \
+                     usr/share/rpcd/acl.d/luci-app-natfrp.json \
+                     www/luci-static/resources/view/natfrp/main.js; do
+            grep -qx "./$need" /tmp/apk-files.txt || { echo "::error::APK 缺少 $need"; exit 1; }
           done
-          echo "== 架构"
-          grep -m1 -a "^a:" "$apk" | strings | head -1 || true
+
+          echo "== 包内 natfrpctl 架构（防止打包串架构）"
+          f=/tmp/apk-check/usr/bin/natfrpctl
+          file "$f"
+          machine=$(python3 -c "import struct;d=open('$f','rb').read(20);print(hex(struct.unpack_from('<H',d,18)[0]))")
+          case "$OWRT_ARCH:$machine" in
+            aarch64:0xb7|x86_64:0x3e|arm:0x28|i386:0x3) echo "架构匹配：$OWRT_ARCH <- $machine" ;;
+            *) echo "::error::APK 内 natfrpctl 的 ELF 机器码 $machine 与 arch=$OWRT_ARCH 不符"; exit 1 ;;
+          esac
 
       - name: 上传产物
         uses: actions/upload-artifact@v7
