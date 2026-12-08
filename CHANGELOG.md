@@ -13,6 +13,83 @@
 - CI 增加 Cargo 依赖与构建缓存、同一 PR 的旧任务自动取消、任务超时保护，
   CDN 与 OpenWrt SDK 下载增加重试。
 
+## [3.2.2] — 2026-12-09
+
+包 `luci-app-natfrp 3.2.2-r1` · 后端 `natfrpctl 1.2.0`
+
+### Added
+
+- `natfrpctl set-pass <webui|remote> <口令> | --clear`：两个明口令改走专用子命令，
+  和 `set-token` 同一套校验、同样不进 uci；清除远程管理时密钥与明文-file 一起抹掉。
+- 页面新增「清除访问密钥」按钮（`set-token --clear` 以前只有后端实现，无调用入口）。
+- 新增 `natfrpctl-web`：写会话的子命令白名单入口，不再把 `natfrpctl` 本体（含常驻的
+  `relay`）直接授权给 rpcd。
+- `uci` 新增可选 `webui_cert_name`：给自签证书固定一个域名 SAN，LAN 地址变动不再重签。
+- `status.remote.pass_mismatch`：区分“密钥还在但明文口令丢了”这种失配状态，页面直接提示。
+- 单元测试 44 例（原 15 例）：拒绍采样、指纹、SAN 集合比对、代理头改写、注入点、
+  锁与临时文件等均有回归覆盖；`scripts/test-inject.js` 61 例保持。
+
+### Changed
+
+- **重载时机唯一化**：删掉 `procd_add_reload_trigger natfrp` 与两处
+  `procd_set_param file /etc/config/natfrp`，一次保存不再触发 2～3 次 stop/start；
+  `reload_service` 改为等旧实例真的退出再 start。命令行改配置现在需要
+  `uci commit natfrp && natfrpctl apply`（README 已写）。
+- `render_config()` 增加跨进程写锁（`/etc/natfrp/.lock`）与输入指纹短路：
+  uci / config.json / 口令文件未变则整段跳过（含 openssl 与 kdf fork）。
+- 临时文件改为带 pid 后缀（`config.json.tmp.<pid>`、`webui.crt.tmp.<pid>`），
+  不再出现两个 `natfrpctl` 并发时“报失败但配置其实是好的”的假错误。
+- relay：上游读写全程限时（响应头 20s / 空闲 30s / 总量 120s，WebSocket 空闲 600s）；
+  非 HTML 响应改为流式转发，不再整段读进内存；HTML 上限 2MB，超限即截断回日得。
+- relay：请求头解析全程走字节偏移，不再做有损 UTF-8 解码；头部超 64KB 回 431；
+  子进程统一 `kill() + wait()` 不留僵尸。
+- `inject()` 插入点：优先 `<head>` 后（不再误命中 `<header>`），无 `<head>` 时退到
+  `<!DOCTYPE>` / `<html>` 后，不再插到 doctype 之前造成 quirks mode。
+- JSON 解析：合并 UTF-16 代理对（不再把 emoji 重写成两个 U+FFFD）；顶层不是对象时
+  按“配置损坏”处理，不再“保存成功但字段全丢”。
+- 远程能力改为 fail-closed：`remote_management_allow_config/update` 无条件写入（缺省 false），
+  `status` 默认值也从 true 改为 false；`postinst` / `deploy.sh` 会给旧配置补齐这两个键。
+- `pid_of()` 改为扫 `/proc`（每 15s 一次的轮询不再 fork `pidof`）；`natfrp-service -V`
+  失败也写负缓存，避免架构装错时每轮 fork 20MB 进程。
+- 证书 SAN 判定改为按逗号切集合比对（`10.0.0.15` 不再冒充 `10.0.0.1`）；
+  口令采样拆为纯函数；uci 快照一贯穿整个 `apply`（不再 fork 三次 `uci show`）。
+- `/etc/natfrp` 创建时强制 `0700`（与 README 一致）；`init.d` 里 `mkdir -p -m 700`。
+- `sh.rs`：syslog 级别改枚举（`err`/`error` 混用不再），`run()` 只在失败时回退 stderr；
+  `uci show` 支持 list 取值；`is_executable()` / `set_mode()` 合并为单一实现。
+- CI：顶层 `permissions: contents: read`，仅发布 job 拿到 `contents: write`；新增
+  arch/blob/target 参数成套校验、`clippy -D warnings`、`dash -n` 脚本语法检查、
+  ELF 机器码冒烟、APK 内容清单冒烟；LuCI 元数据 JSON 校验。
+- `scripts/deploy.sh`：不再归档 `"."`（会改写设备根目录权限与属主），改为只归档
+  `usr www etc lib` 并收尾 `chown/chmod`；新增 blob 部署、`/etc/natfrp` 0700、
+  旧配置键迁移与“uci 是否残留明文”自检。
+
+### Fixed
+
+- **`webui_pass` / `remote_mgmt_pass` 明文写入 `/etc/config/natfrp`**：只读 LuCI 账号对整个
+  `natfrp` 包有 `uci:get` 权限，可读到明文口令后进而登录 WebUI（root 级）。现在口令不进
+  uci，且旧残留会被无条件抹掉并 `commit`（不再只在成功路径上删）。
+- `sysupgrade` 保留配置刷机后会丢掉全部凭据（`/etc/natfrp/*` 与快照均不在保留清单）：
+  新增 `/lib/upgrade/keep.d/luci-app-natfrp`，并把 `start_instance` 改为先 restore 再 render。
+- 请求头含非法 UTF-8 时，`sanitize_request()` 用字符下标切字节数组，整段 POST body 被
+  静默丢弃（上游一直等 body）。
+- relay 读上游响应无超时 → 连接槽永久泄漏，满 32 条后管理页永远 503（procd 看进程还
+  活着不会重启）。
+- `depends` 未满足时 LuCI 会 `unset` 该选项：关掉 WebUI 再打开，监听端口/地址/口令被清空
+  （涉及 `webui_tls`/`webui_port`/`webui_host`/`check_update`/`remote_allow_*`），现加 `retain`。
+- 远程管理关掉再打开：明文口令文件被删但派生密钥保留，页面显示“未保存”而按钮仍是亮的。
+- `apk del` 后进程仍在跑、`/etc/rc.d/S90natfrp` 悬空（无卸载钩子）：新增 `prerm`。
+- “保存并应用”失败时同一个错误弹两处（`Map.save()` 的模态框 + 页面通知）；成功提示
+  700ms 就被 reload 冲掉（现 1800ms）。
+- 只读会话 `readSecrets()` 必然失败却仍按“等 700ms 重试一次”白跑 fork；现区分权限错误。
+- `render` 失败时不再依赖“下一次成功 apply”才清掉明文（见 P1-1）。
+
+### Removed
+
+- 删掉 `is_executable()` / `set_mode()` 在 `main.rs` 与 `config.rs` 里的重复实现、
+  无用常量 `BAK_PATH`、未使用的 `this.badgeEl` 字段、`build.sh` 里无效的宿主机 `strip`、
+  `NATFRP_ARCH_MAP` 中永远不会命中的 mips/riscv/loong 条目、`main.rs` 里一份与实现
+  相互矛盾的旧注释。
+
 ## [3.2.1] — 2026-11-24
 
 ### Added

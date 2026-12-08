@@ -5,10 +5,10 @@
 ### 现代化 OpenWrt 原生集成方案 · Rust 高性能后端 + 原生 LuCI JS 响应式界面 + 单包 APK 交付
 
 [![Release](https://img.shields.io/github/v/release/LianXia233/natfrp-openwrt?color=2563eb&label=Latest%20Release&logo=github&style=flat-square)](https://github.com/LianXia233/natfrp-openwrt/releases/latest)
-[![Package](https://img.shields.io/badge/Package-3.2.1--r1-0ea5e9?style=flat-square&logo=box)](https://github.com/LianXia233/natfrp-openwrt/releases/latest)
+[![Package](https://img.shields.io/badge/Package-3.2.2--r1-0ea5e9?style=flat-square&logo=box)](https://github.com/LianXia233/natfrp-openwrt/releases/latest)
 [![OpenWrt](https://img.shields.io/badge/OpenWrt-25.12%2B%20%7C%20APK-00b5e2?style=flat-square&logo=openwrt&logoColor=white)](https://openwrt.org)
 [![Platform](https://img.shields.io/badge/Arch-aarch64__cortex--a53-8b5cf6?style=flat-square&logo=arm)](#matrix)
-[![Rust Backend](https://img.shields.io/badge/Backend-natfrpctl%201.1.0-dea584?style=flat-square&logo=rust&logoColor=white)](rust/)
+[![Rust Backend](https://img.shields.io/badge/Backend-natfrpctl%201.2.0-dea584?style=flat-square&logo=rust&logoColor=white)](rust/)
 [![CI Build](https://img.shields.io/github/actions/workflow/status/LianXia233/natfrp-openwrt/build-apk.yml?branch=main&label=CI%20Build&style=flat-square&logo=github-actions&logoColor=white)](https://github.com/LianXia233/natfrp-openwrt/actions/workflows/build-apk.yml)
 [![License](https://img.shields.io/badge/License-MIT%20%7C%20AGPL--3.0-10b981?style=flat-square)](LICENSE)
 
@@ -59,7 +59,7 @@
   <tr>
     <td width="50%">
       <h3>🛡️ 纵深安全防御机制</h3>
-      <p>用户访问密钥（Token）<b>绝不落盘 UCI</b>，由 Rust 核心直接写往 0600 隔离配置，避免只读访客越权嗅探；随机密码采用拒绝采样算法，彻底消除模偏差。</p>
+      <p>访问密钥（Token）与两个明口令（WebUI 连接口令 / 远程管理 E2E 口令）<b>全部不落盘 UCI</b>，由 Rust 核心经 <code>set-token</code> / <code>set-pass</code> 直接写往 0700 隔离目录（文件 0600），避免只读访客越权嗅探；随机口令采用拒绝采样算法，彻底消除模偏差。</p>
     </td>
     <td width="50%">
       <h3>🔄 双轨容灾，配置永不丢失</h3>
@@ -69,7 +69,7 @@
   <tr>
     <td width="50%">
       <h3>🔀 双模穿透，网络无缝兼容</h3>
-      <p>支持<b>原生 TLS (HTTPS)</b> 与<b>明文 Relay (HTTP)</b> 自由切换。明文模式下通过 Rust 注入 WebCrypto 兼容垫片并实施 15s 超时与 32 并发防雪崩保护，兼顾安全与兼容。</p>
+      <p>支持<b>原生 TLS (HTTPS)</b> 与<b>明文 Relay (HTTP)</b> 自由切换。明文模式下由 Rust 注入 WebCrypto 兼容垫片，对上游读写全程限时（响应头 20s / 空闲 30s / 总量 120s）并限制 32 并发，避免连接槽泄漏后只会回 503。</p>
     </td>
     <td width="50%">
       <h3>📦 现代单包 APK 交付</h3>
@@ -111,8 +111,8 @@ flowchart TD
         end
 
         subgraph StorageLayer["配置与持久化存储"]
-            UCIConf["/etc/config/natfrp (UCI 通用参数 0600)"]:::store
-            SecretConf["/etc/natfrp/config.json (敏感 Token 0600)"]:::store
+            UCIConf["/etc/config/natfrp (UCI 通用参数 0600，不含凭据)"]:::store
+            SecretConf["/etc/natfrp/config.json (Token 与口令 0600)"]:::store
             Snapshot["/etc/natfrp-config.snapshot (外部容灾备份快照)"]:::store
         end
 
@@ -158,7 +158,7 @@ flowchart LR
     subgraph Plain_Relay["⚡ 模式 B：明文 Relay 兼容模式"]
         direction LR
         CliB["客户端浏览器"] -->|"HTTP 明文访问 :4101 (注入 WebCrypto)"| RlyB["natfrpctl relay (监听 0.0.0.0:4101)"]
-        RlyB -->|"回环 HTTPS :5101 (15s超时 / 32限流)"| SvcB["natfrp-service (监听 127.0.0.1:5101)"]
+        RlyB -->|"回环 HTTPS :5101 (分段超时 / 32限流)"| SvcB["natfrp-service (监听 127.0.0.1:5101)"]
     end
 ```
 
@@ -170,8 +170,8 @@ flowchart LR
 
 | 组件名称 | 版本 | 来源与构建方式 | 作用与职责 |
 |---|---|---|---|
-| **`luci-app-natfrp`** | **`3.2.1-r1`** | 本仓库 CI 自动化流水线构建 | 单包 APK 交付封装，涵盖所有运行组件 |
-| **`natfrpctl`** | **`1.1.0`** | 本仓库 Rust 源码静态编译 | 配置管理、证书签发、明文 Relay、状态探测 |
+| **`luci-app-natfrp`** | **`3.2.2-r1`** | 本仓库 CI 自动化流水线构建 | 单包 APK 交付封装，涵盖所有运行组件 |
+| **`natfrpctl`** | **`1.2.0`** | 本仓库 Rust 源码静态编译 | 配置管理、凭据隔离写入、证书签发、明文 Relay、状态探测 |
 | **`natfrp-service`** | **`3.1.9`** | 官方 CDN（严格锁定 sha256） | SakuraFrp 核心守护进程 |
 | **`natfrp-frpc`** | **`0.51.0-sakura-15.1`** | 官方 CDN（严格锁定 sha256） | 底层 FRP 协议穿透通信核心 |
 | **LuCI 界面** | 原生 JS | 本仓库前端源码 | 无依赖、无 Lua 兼容层的响应式页面 |
@@ -198,10 +198,10 @@ flowchart LR
 
 ```sh
 # 下载最新 APK (请替换或使用对应版本链接)
-wget https://github.com/LianXia233/natfrp-openwrt/releases/download/latest/luci-app-natfrp-3.2.1-r1.apk
+wget https://github.com/LianXia233/natfrp-openwrt/releases/download/latest/luci-app-natfrp-3.2.2-r1.apk
 
 # 执行安装 (由于是本地/CI 构建包，必须附带 --allow-untrusted 参数)
-apk add --allow-untrusted ./luci-app-natfrp-3.2.1-r1.apk
+apk add --allow-untrusted ./luci-app-natfrp-3.2.2-r1.apk
 ```
 
 > [!TIP]
@@ -212,7 +212,7 @@ apk add --allow-untrusted ./luci-app-natfrp-3.2.1-r1.apk
 >
 > # 验证 Rust 控制后端版本
 > natfrpctl version
-> # 正常输出示例: {"ok":true,"version":"1.1.0"}
+> # 正常输出示例: {"ok":true,"version":"1.2.0"}
 > ```
 
 ---
@@ -245,23 +245,33 @@ apk add --allow-untrusted ./luci-app-natfrp-3.2.1-r1.apk
 
 ### UCI 配置参数对照 (`/etc/config/natfrp`)
 
-所有用户可读写参数集中于 `/etc/config/natfrp`：
+`/etc/config/natfrp` 只放**非凭据**参数（表里标「不入 UCI」的三项由 `natfrpctl` 直接写入
+`/etc/natfrp`，旧版残留在uci 里的明文会在下一次 render/apply 时被无条件抹掉）：
 
 | 配置项 | 类型 | 默认值 | 详细说明 |
 |---|:---:|:---:|---|
 | `enabled` | `bool` | `0` | 是否开机自启；保存时实时拉起或停止服务 |
-| `token` | `string` | — | 访问密钥（**不写入 UCI**，由后台安全存入 `config.json`） |
+| `token` | `string` | — | 访问密钥（**不入 UCI**，经 `set-token` 存入 `config.json`） |
 | `webui` | `bool` | `1` | 是否启用启动器自带的 WebUI 控制界面 |
 | `webui_tls` | `bool` | `1` | `1` 为原生 HTTPS 访问；`0` 为回环 HTTPS + 明文 Relay 访问 |
 | `webui_host` | `ip` | `0.0.0.0` | WebUI 监听地址（Relay 模式下即为明文入口地址） |
 | `webui_port` | `port` | `4101` | WebUI 监听端口；关闭 TLS 时端口必须 **> 1000** |
-| `webui_pass` | `string` | 自动生成 | WebUI 连接口令；留空时首次生成，后续留空保持不变 |
+| `webui_cert_name` | `domain` | 留空 | 可选：给自签证书额外固定一个域名 SAN，LAN 地址变动时不必重新导证书 |
+| `webui_pass` | `string` | 自动生成 | WebUI 连接口令（**不入 UCI**，经 `set-pass webui` 存入 `config.json`） |
 | `remote_mgmt` | `bool` | `0` | 是否开启出站 WSS 远程管理 |
-| `remote_mgmt_pass` | `string` | 自动生成 | 远程管理 E2E 口令；经过 PBKDF2 派生后存储哈希值 |
+| `remote_mgmt_pass` | `string` | 自动生成 | 远程管理 E2E 口令（**不入 UCI**，经 `set-pass remote` 派生后写入，明文另存 `remote_pass`） |
 | `remote_allow_config` | `bool` | `0` | 是否允许通过云端远程控制台修改路由器本地配置（默认关闭防风险） |
 | `remote_allow_update` | `bool` | `0` | 是否允许通过云端远程控制台触发更新（默认关闭） |
-| `auto_start_tunnels` | `string` | — | 随服务启动自动运行的隧道 ID 清单（以逗号或空格分隔） |
+| `auto_start_tunnels` | `string` | — | 随服务启动自动运行的隧道 ID 清单（以逗号或空格分隔，**只接受数字**） |
 | `check_update` | `bool` | `0` | 是否开启每周定期检查启动器更新（避免频繁写 Flash，默认关闭） |
+
+> [!IMPORTANT]
+> **命令行改配置后请手动应用**：本包**不再注册 procd 的 uci 重载触发器**（避免与
+> `natfrpctl apply` 互相穿插造成多次重启）。在 SSH 里用 `uci set/delete` 改完后，请执行：
+>
+> ```sh
+> uci commit natfrp && natfrpctl apply
+> ```
 
 ---
 
@@ -279,11 +289,18 @@ apk add --allow-untrusted ./luci-app-natfrp-3.2.1-r1.apk
 | `version` | `natfrpctl version` | 只读权限 | 返回当前 `natfrpctl` 后端版本信息（JSON 格式） |
 | `secrets` | `natfrpctl secrets` | root / 写权限 | 读取当前的 WebUI 密码与远程管理明文密码（供前端页面渲染） |
 | `set-token` | `natfrpctl set-token <TOKEN>`<br/>`natfrpctl set-token --clear` | root / 写权限 | 安全写入或清除访问密钥至隔离配置 `config.json` |
+| `set-pass` | `natfrpctl set-pass webui <口令>`<br/>`natfrpctl set-pass remote <口令>`<br/>`natfrpctl set-pass <webui\|remote> --clear` | root / 写权限 | 写入/清除 WebUI 连接口令与远程管理 E2E 口令（同样不经 UCI） |
 | `apply` | `natfrpctl apply [--restart]` | root / 写权限 | 同步 UCI 设置到启动器配置；`--restart` 强制触发进程重载 |
 | `restore` | `natfrpctl restore` | root | 当配置损坏或丢失时，从 `/etc/natfrp-config.snapshot` 恢复配置 |
-| `render` | `natfrpctl render` | root | 根据当前配置生成并格式化 `config.json`（开机服务脚本专用） |
-| `relay` | `natfrpctl relay` | root | 启动明文 HTTP 入口并桥接至内部 HTTPS（仅在关闭 TLS 时调用） |
+| `render` | `natfrpctl render` | root | 根据当前配置生成并格式化 `config.json`（开机服务脚本专用；输入未变则整段跳过） |
+| `relay` | `natfrpctl relay` | root / procd | 启动明文 HTTP 入口并桥接至内部 HTTPS（仅在关闭 TLS 时调用，**LuCI 页面不可调**） |
 | `webui-cert` | `natfrpctl webui-cert` | root / 写权限 | 输出当前 WebUI 证书的 PEM 文本内容（供前端一键导出） |
+
+> [!NOTE]
+> 页面使用的不是 `natfrpctl` 本体，而是两个白名单包装脚本：`natfrpctl-status`（只读会话，
+> 仅 `status` / `version`）与 `natfrpctl-web`（写会话，不包含 `relay` 这类常驻子命令）。
+> rpcd 的 file ACL 只能按「文件 + exec」授权、分不了实参，这层包装就是为了让低权限会话
+> 无法把后端拉成一个永不退出的进程。
 
 ---
 
@@ -319,19 +336,25 @@ curl -s http://192.168.1.1:4101/ -o /dev/null -w 'HTTP Code: %{http_code}\n'
 /
 ├── etc/
 │   ├── config/
-│   │   └── natfrp                      # [0600] UCI 配置文件 (绝对不存 Token/明文密码)
+│   │   └── natfrp                      # [0600] UCI 配置文件 (绝对不存 Token/明文口令)
 │   ├── natfrp/                         # [0700] 启动器核心数据隔离区
-│   │   ├── config.json                 # [0600] 守护进程配置 (含 Token 与 WebUI 密钥)
+│   │   ├── config.json                 # [0600] 守护进程配置 (含 Token、WebUI 口令与 E2E 密钥)
 │   │   ├── config.json.bak             # [0600] 上一次可用配置的故障冗余备份
 │   │   ├── remote_pass                 # [0600] 远程管理明文密码 (用于页面端展示)
 │   │   ├── webui.crt                   # [0644] 自动生成的 SAN 证书文件 (825天有效期)
 │   │   ├── webui.key                   # [0600] 证书私钥
+│   │   ├── ctl_version                 # [0600] 守护进程版本缓存 (含失败态，避免轮询反复 fork)
+│   │   ├── .render_stamp               # [0600] 上一次 render 的输入指纹 (幂等短路用)
+│   │   ├── .lock                       # [0600] 跨进程写锁 (防两个 natfrpctl 同时改写配置)
 │   │   └── FrpcWorkingDirectory/       # [0755] frpc 运行时临时工作目录
 │   └── natfrp-config.snapshot          # [0600] 独立于 /etc/natfrp 之外的灾备快照镜像
+├── lib/upgrade/keep.d/
+│   └── luci-app-natfrp                 # sysupgrade 保留清单 (含上面所有凭据与快照)
 └── usr/
     └── bin/
         ├── natfrpctl                   # [0755] Rust 控制后端
-        └── natfrpctl-status            # [0755] 面向只读用户的受限白名单调用脚本
+        ├── natfrpctl-status            # [0755] 面向只读用户的受限白名单调用脚本
+        └── natfrpctl-web               # [0755] 面向写用户的子命令白名单调用脚本
 ```
 
 > [!IMPORTANT]
@@ -353,10 +376,38 @@ natfrpctl apply --restart
 ```
 
 > [!NOTE]
-> `apk` 升级默认只触发 `pre/post-upgrade` 钩子。每次修改配置时系统均会自动同步最新快照至 `/etc/natfrp-config.snapshot`，升级过程配置零丢失。若升级后页面未刷新，可清理 LuCI 缓存：
+> `apk` 升级默认只触发 `pre/post-upgrade` 钩子。每次写配置时系统均会自动同步最新快照至
+> `/etc/natfrp-config.snapshot`，升级过程配置零丢失。若升级后页面未刷新，可清理 LuCI 缓存：
 > ```sh
 > rm -f /tmp/luci-indexcache.* && /etc/init.d/rpcd restart
 > ```
+
+---
+
+### 刷机（sysupgrade）与保留配置
+
+凭据目录与快照已写进 `/lib/upgrade/keep.d/luci-app-natfrp`：
+
+```text
+/etc/natfrp/config.json      /etc/natfrp/config.json.bak   /etc/natfrp/remote_pass
+/etc/natfrp/webui.crt        /etc/natfrp/webui.key         /etc/natfrp-config.snapshot
+```
+
+因此勾选「保留配置」刷机后，Token、两个口令与证书都会原样带过去。服务开机时会
+**先 `natfrpctl restore` 再 `render`**，避免“config.json 不存在 → 当成全新安装 →
+生成空 Token 配置并覆盖快照”。自己核对备份清单：
+
+```sh
+sysupgrade -b /tmp/b.tar.gz && tar -tzf /tmp/b.tar.gz | grep natfrp
+```
+
+---
+
+### 卸载行为
+
+包里带了 `prerm`（对应 apk 的 `pre-deinstall`）：`apk del luci-app-natfrp` 会先
+`stop` + `disable` 服务并清掉 `/etc/rc.d/S90natfrp` 软链，不会出现“卸载了但进程还在跑、
+下次开机报 init 脚本缺失”。**凭据目录有意保留**（防误删），要清空请看下一节。
 
 ---
 
@@ -386,7 +437,8 @@ chmod 600 /etc/natfrp/config.json
 
 ### 彻底卸载与环境清理
 
-卸载时系统默认保留 `/etc/natfrp` 与配置快照以防误删凭据。如需彻底清除：
+卸载会先停服务并清掉 `/etc/rc.d` 里的开机链接（`prerm` 钩子），但**有意保留** `/etc/natfrp`
+与配置快照以防误删凭据。如需彻底清除：
 
 ```sh
 # 卸载软件包
@@ -412,7 +464,10 @@ rm -rf /etc/natfrp /etc/natfrp-config.snapshot /etc/config/natfrp
 | **导入证书后浏览器仍报不受信任** | 访问 IP 与证书 SAN 不匹配或系统根证书未完全信任 | 1. 确保使用局域网 IP 访问；<br/>2. Windows 需将证书导入至「受信任的根证书颁发机构」；<br/>3. iOS 需在「关于本机 → 证书信任设置」中开启完全信任 |
 | **关闭 TLS 后 WebUI 无法访问** | 端口冲突或缺少 `openssl-util` | 1. 确认系统已安装 `openssl-util`；<br/>2. 确认 `webui_port > 1000`；<br/>3. `netstat -ltnp \| grep :4101` 检查 Relay 是否就绪 |
 | **服务无法启动 / 自动停止** | Token 错误或穿透服务异常退出 | 查看实时系统日志：`logread \| grep -i natfrp` 或运行 `/etc/init.d/natfrp status` |
-| **遗失 WebUI 登录口令** | 忘记自动生成的随机密码 | 使用终端以 root 身份执行 `natfrpctl secrets` 查看口令，或在 LuCI 页面留空重新生成 |
+| **遗失 WebUI 登录口令** | 忘记自动生成的随机密码 | 使用终端以 root 身份执行 `natfrpctl secrets` 查看口令，或在页面填一个新口令保存 |
+| **改了 uci 但服务没反应** | 本包不再注册 uci 重载触发器 | 执行 `uci commit natfrp && natfrpctl apply`（页面「保存并应用」会自动做这一步） |
+| **只读账号看不到口令** | 正常行为：`secrets` 需要写权限 | 用有写权限的账号登录，或在 SSH 里执行 `natfrpctl secrets` |
+| **开启远程管理但页面提示“口令与密钥已失配”** | 关掉再打开远程管理时只留了派生密钥、明文口令丢了 | 在「E2E 密码」里重新填一个口令并保存（`set-pass remote`），或留空让 `render` 自动重生一对 |
 
 </details>
 
@@ -423,15 +478,31 @@ rm -rf /etc/natfrp /etc/natfrp-config.snapshot /etc/config/natfrp
 - **WebUI 内嵌隧道编辑受限**：启动器自带 WebUI 的「新建/编辑隧道」功能内嵌了官方页面 `https://www.natfrp.com/_launcher/create-tunnel`。由于上游设置的 HTTP `frame-ancestors` 响应头仅允许 `'self'` 与 `https://launcher.natfrp.com`，局域网直接以 IP 访问时会被现代浏览器的安全策略拦截。建议直接在 [SakuraFrp 控制台](https://www.natfrp.com) 或通过远程管理页管理和修改隧道。
 - **远程管理认证方式**：当前远程管理通过基于 nonce 的加密挑战认证；上游虽支持 TOTP 二次验证，但目前本包 LuCI 页面暂未引入 TOTP 输入界面。
 - **目标架构与发行计划**：当前官方 CI 发布构建固定面向 `aarch64_cortex-a53`；其他架构（如 x86_64、mips32 等）需自行调整 SDK 目标与 blob 后重新打包（仓库内的兜底存档目前也只覆盖 `arm64`）。
-- **明文 Relay 性能开销**：当选择关闭 TLS 开启明文 Relay 时，底层采用每连接调用 `openssl s_client` 终止回环加密。虽已内置 32 并发连接上限与 15 秒超时保护，但在极端低算力设备上高频请求仍会有一定 CPU 开销，日常推荐使用原生 TLS 模式。
+- **明文 Relay 性能开销**：当选择关闭 TLS 开启明文 Relay 时，底层采用每连接调用 `openssl s_client` 终止回环加密。已内置 32 并发上限、读超时（响应头 20s / 空闲 30s / 总 120s）与 WebSocket 空闲 600s 上限，非 HTML 响应走流式转发不再整段进内存；极端低算力设备上高频请求仍有 CPU 开销，日常推荐使用原生 TLS 模式。
 - **上游二进制黑盒**：官方守护进程及 `frpc` 均为闭源静态二进制，本仓库未做任何逆向或字节级改写，仅按 SHA-256 完整性约束引入。
+- **界面语言**：页面文案目前仅有中文（全部经 `_()` 包裹，后续可直接提取 msgid 补 `po/`），
+  因此也不随包发布 `luci-i18n-natfrp-*` 子包。
+- **仓库存档体积**：`vendor/blobs/` 两个二进制共约 37.7MB 直接进 Git（未用 LFS），
+  目的是“官方 CDN 挂了也能出包”；只覆盖 `arm64` 一个架构，其他架构仅依赖 CDN。
 
 ---
 
 ## 🛡️ 深度安全说明 <a id="security-deep"></a>
 
-- **敏感密钥物理隔离**：访问密钥 Token 与 WebUI 连接密码仅写往 `/etc/natfrp/config.json`（权限 `0600`，属主 root），远程管理密码仅留存于 `/etc/natfrp/remote_pass`（`0600`）。任何只读权限的普通 LuCI 账号均无法通过 uci 查看明文。
-- **短暂进程命令行暴露**：执行 `set-token` 与 `remote-kdf` 时，参数会通过 CLI 传递，在毫秒级执行瞬间可能在 `/proc/<pid>/cmdline` 中留下瞬态痕迹。路由器为单用户嵌入式场景时无安全影响，多用户共享系统请知悉。
+- **敏感凭据物理隔离**：访问密钥 Token、WebUI 连接口令、远程管理 E2E 明文口令都**不写进
+  `/etc/config/natfrp`**，而是由 `natfrpctl set-token` / `set-pass` 直接写入 `/etc/natfrp`
+  （目录 `0700`、文件 `0600`，属主 root）。原因是 rpcd 的 read ACL 只能按包授权，
+  只读 LuCI 账号对整个 `natfrp` 包有 `uci:get` 权限——口令一进 uci 就等于对只读账号公开。
+  旧版本（≤ 3.2.1）残留在 uci 里的明文会在下一次 render/apply 时被**无条件抹掉并 commit**，
+  即使后续步骤失败也不会留下来。
+- **写入口分叉**：`natfrpctl-status` 只允许 `status` / `version`；写会话走
+  `natfrpctl-web`，其中不含 `relay` 这类永不退出的子命令，避免把 rpcd worker 卡死。
+- **远程能力 fail-closed**：`remote_management_allow_config` / `_allow_update` 由
+  `render` **无条件写入**（缺省按不允许），不再依赖“uci 里有这个键才覆盖”，避免旧配置
+  文件缺键时默默回到守护进程的“允许”。
+- **短暂进程命令行暴露**：执行 `set-token` / `set-pass` 与 `remote-kdf` 时，参数会通过 CLI
+  传递，在毫秒级执行瞬间可能在 `/proc/<pid>/cmdline` 中留下瞬态痕迹。路由器为单用户嵌入式
+  场景时无安全影响，多用户共享系统请知悉。
 - **上游 KDF 特性防范**：远程管理密钥在官方协议中使用 `PBKDF2-HMAC-SHA256`（固定 Salt + 10,000 次迭代），计算代价相对较低。为此本项目将「允许远程修改配置」与「允许远程触发更新」**默认置为关闭**；强烈建议配置长且复杂的强口令并定期更换。
 - **WebUI 访问 Token 泄露防御**：启动器 Web 控制通道会将 `webui_pass` 携带在 URL 查询参数中。请务必在 TLS 加密连接下或完全可信的局域网内访问，避免在公网反代明文链路中暴露。
 - **供应链固化校验**：所有外部预编译二进制均在 CI 中按 SHA-256 逐项校验（见 `scripts/vendor-sha256.txt`），严防 CDN 劫持或上游构建被污染；正常构建优先从官方 CDN 拉取，拉取或解包失败时自动回退到仓库内 `vendor/blobs/` 的解包存档（存档同样强制校验哈希），避免上游失效导致无法出包。
@@ -473,12 +544,13 @@ HOST=root@192.168.1.1 ./scripts/deploy.sh
 │   ├── relay.rs                     # 明文 HTTP Relay 反向代理引擎 (含连接池与超时防护)
 │   ├── inject.js                    # 注入至明文页面的 WebCrypto 兼容垫片
 │   ├── json.rs                      # 轻量高效的纯手写 JSON 解析器
-│   └── sh.rs                        # 安全无泄漏的进程派生与 UCI 执行封装
+│   └── sh.rs                        # 进程派生、UCI 封装、跨进程写锁与可执行判定
 ├── src/
 │   └── luci-app-natfrp/             # 单包 APK 交付目录
-│       ├── Makefile                 # OpenWrt SDK 包构建定义与安装流控制
+│       ├── Makefile                 # OpenWrt SDK 包构建定义、conffiles / postinst / prerm
 │       ├── htdocs/.../view/natfrp/  # LuCI 原生 JS 交互视图 (纯前端响应式实现)
-│       └── root/                    # 系统根配置挂载 (uci、init.d、menu.d、rpcd/acl.d)
+│       └── root/                    # 系统根配置挂载 (uci、init.d、menu.d、rpcd/acl.d、
+│                                    #   usr/bin 白名单脚本、lib/upgrade/keep.d 保留清单)
 ├── scripts/                         # 本地编译、调试、测试向量与哈希清单
 │   ├── build.sh                     # 本地交叉编译辅助脚本
 │   ├── deploy.sh                    # 路由器设备直推免打包热调试脚本
@@ -497,6 +569,10 @@ HOST=root@192.168.1.1 ./scripts/deploy.sh
 
 - 本项目代码采用 **[MIT License](LICENSE)** 协议开源。
 - 本项目集成与分发的 SakuraFrp 守护进程及 `frpc` 归属于 [SakuraFrp (natfrp.com)](https://www.natfrp.com) 官方所有，遵循其分发许可（AGPL-3.0）。
+  因此包声明为 `PKG_LICENSE:=MIT AGPL-3.0-only`。本仓库**不对上游二进制做任何修改**，
+  仅从官方 CDN 拉取并按 `scripts/vendor-sha256.txt` 的钉死值校验（仓内 `vendor/blobs/`
+  是同一份官方产物的应急存档）；对应源码与版本声明以上游官方发布页为准：
+  启动器 `natfrp-service 3.1.9`、`frpc 0.51.0-sakura-15.1`（基于 gofrp/frp）。
 - 特别鸣谢 [SakuraFrp](https://www.natfrp.com) 团队为国内网络穿透领域提供的卓越基础设施与服务支持。
 
 <div align="center">
