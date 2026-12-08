@@ -258,25 +258,51 @@ jobs:
           ls -l "src/luci-app-natfrp/files/blobs/$BLOB_ARCH"
 
       # ---------------------------------------------------------------- SDK
-      # 注意 --http1.1：SDK 有几十 MB，downloads.openwrt.org 走 HTTP/2 时偶发
-      # "curl: (92) HTTP/2 stream was not closed cleanly: PROTOCOL_ERROR"，
-      # 而 --retry 默认不重试协议错误（run #25 就是这么红的）。
-      # --retry-all-errors + -C - （断点续传）把这类碎掉的重试补上。
+      # 踩过的坑（run #25/#26）：SDK 几十 MB，downloads.openwrt.org 走 HTTP/2 时会
+      # “下一段就断”（curl: (92) PROTOCOL_ERROR），而 --retry 默认不重试协议错误；
+      # 就算重试，不断流的连接也不会主动放弃，能卡到 job 超时。因此：
+      #   1) --http1.1 避开 HTTP/2 帧问题
+      #   2) --speed-limit/--speed-time + --max-time 把“卡死”强制熔断，重试才有意义
+      #   3) 多个镜像轮流试（官方 / 官方 CDN / USTC；TUNA 不同步 snapshots，实测拿不到）
+      #   4) 下完先 tar --zstd -t 验完整性，半截包不会进下一步白跑一轮 SDK
       - name: 下载最新 OpenWrt SDK
         run: |
           set -euo pipefail
-          base="https://downloads.openwrt.org/snapshots/targets/${TARGET_DIR}/"
-          sdk=$(curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
-            --http1.1 --connect-timeout 15 "$base" \
-            | grep -oE 'openwrt-sdk-[^"]+Linux-x86_64\.tar\.zst' | head -1)
-          test -n "$sdk" || { echo "未找到 SDK 包"; exit 1; }
-          echo "SDK: $sdk"
-          curl -fsSL --retry 8 --retry-delay 10 --retry-all-errors \
-            --http1.1 --connect-timeout 15 -C - \
-            -o /tmp/sdk.tar.zst "$base$sdk"
-          mkdir -p /opt/sdk
-          tar --zstd -xf /tmp/sdk.tar.zst -C /opt/sdk --strip-components=1
-          echo "SDK_DIR=/opt/sdk" >> "$GITHUB_ENV"
+          sub="snapshots/targets/${TARGET_DIR}/"
+          mirrors=(
+            "https://downloads.openwrt.org/$sub"
+            "https://downloads.cdn.openwrt.org/$sub"
+            "https://mirrors.ustc.edu.cn/openwrt/$sub"
+          )
+          for base in "${mirrors[@]}"; do
+            sdk=$(curl -fsSL --http1.1 --retry 3 --retry-all-errors \
+                   --connect-timeout 15 --max-time 60 "$base" \
+                   | grep -oE 'openwrt-sdk-[^"]+Linux-x86_64\.tar\.zst' | head -1) || true
+            if [ -z "$sdk" ]; then
+              echo "跳过 $base（列表里没找到 SDK）"
+              continue
+            fi
+            echo "候选：$base$sdk"
+            for try in 1 2; do
+              rm -f /tmp/sdk.tar.zst
+              if curl -fL --http1.1 --connect-timeout 15 --max-time 300 \
+                   --speed-limit 51200 --speed-time 30 \
+                   -o /tmp/sdk.tar.zst "$base$sdk"; then
+                if tar --zstd -tf /tmp/sdk.tar.zst >/dev/null 2>&1; then
+                  echo "SDK 就绪：$(du -h /tmp/sdk.tar.zst | cut -f1)"
+                  mkdir -p /opt/sdk
+                  tar --zstd -xf /tmp/sdk.tar.zst -C /opt/sdk --strip-components=1
+                  echo "SDK_DIR=/opt/sdk" >> "$GITHUB_ENV"
+                  exit 0
+                fi
+                echo "  包不完整（解包校验失败），换下一个镜像重试"
+              else
+                echo "  下载中断（err $?），换下一个镜像重试"
+              fi
+            done
+          done
+          echo "::error::所有镜像都没能拿到可用的 SDK"
+          exit 1
 
       - name: 编译 APK
         run: |
