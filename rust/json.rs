@@ -1,7 +1,9 @@
 //! 极简 JSON 读写。
 //!
 //! 只处理本程序自己的场景：读取 `config.json`（对象、有序键）、输出状态 JSON。
-//! 因此不引入 serde，也不追求规范里的边角情况（如非 BMP 的 \u 代理对）。
+//! 因此不引入 serde。刻意保留的宽松点只有两处：字符串里的裸控制字符（写出时会转义），
+//! 以及重复键（原样保留、读取时取第一个）。非 BMP 的 `\u` 代理对**必须**正确处理——
+//! 本模块解析后会把结果重新写回 `/etc/natfrp/config.json`，处理错就是静默改坏用户数据。
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum J {
@@ -33,6 +35,7 @@ impl J {
         }
     }
 
+    /// 只在单元测试里用到的诊断访问器：留 allow 是有意保留，不是漏删。
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn i64_of(&self, key: &str) -> Option<i64> {
         match self.get(key) {
@@ -41,12 +44,16 @@ impl J {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn bool_of(&self, key: &str) -> Option<bool> {
         match self.get(key) {
             Some(J::Bool(b)) => Some(*b),
             _ => None,
         }
+    }
+
+    /// config.json 的顶层必须是对象；否则 `set` 会静默失效（见 config::load_from）
+    pub fn is_obj(&self) -> bool {
+        matches!(self, J::Obj(_))
     }
 
     /// 覆盖已有键（保持原位置），或追加到末尾
@@ -260,16 +267,20 @@ impl<'a> P<'a> {
                         b'r' => out.push('\r'),
                         b't' => out.push('\t'),
                         b'u' => {
-                            let mut code: u32 = 0;
-                            for _ in 0..4 {
-                                let h = self.peek().ok_or_else(|| "bad \\u".to_string())?;
-                                self.i += 1;
-                                let d = (h as char)
-                                    .to_digit(16)
-                                    .ok_or_else(|| "bad \\u digit".to_string())?;
-                                code = code * 16 + d;
-                            }
-                            out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                            let code = self.hex4()?;
+                            // UTF-16 代理对必须合并：高低位各自 from_u32 都会失败，
+                            // 一个 emoji 变成两个 U+FFFD，回写 config.json 就是静默损坏。
+                            let pushed = if (0xD800..=0xDBFF).contains(&code) {
+                                match self.surrogate_low() {
+                                    Some(low) => char::from_u32(
+                                        0x1_0000 + ((code - 0xD800) << 10) + (low - 0xDC00),
+                                    ),
+                                    None => None,
+                                }
+                            } else {
+                                char::from_u32(code)
+                            };
+                            out.push(pushed.unwrap_or('\u{fffd}'));
                         }
                         _ => return Err("unknown escape".to_string()),
                     }
@@ -284,6 +295,33 @@ impl<'a> P<'a> {
                 }
             }
         }
+    }
+
+    /// 读 4 个十六进制位（`\\uXXXX`）
+    fn hex4(&mut self) -> Result<u32, String> {
+        let mut code: u32 = 0;
+        for _ in 0..4 {
+            let h = self.peek().ok_or_else(|| "bad \\u".to_string())?;
+            self.i += 1;
+            let d = (h as char)
+                .to_digit(16)
+                .ok_or_else(|| "bad \\u digit".to_string())?;
+            code = code * 16 + d;
+        }
+        Ok(code)
+    }
+
+    /// 紧跟其后若是 `\\udcxx` 低位代理就消费掉并返回，否则原样退回
+    fn surrogate_low(&mut self) -> Option<u32> {
+        if self.b[self.i..].starts_with(b"\\u") {
+            let mark = self.i;
+            self.i += 2;
+            match self.hex4() {
+                Ok(low) if (0xDC00..=0xDFFF).contains(&low) => return Some(low),
+                _ => self.i = mark,
+            }
+        }
+        None
     }
 
     /// 按 JSON 的 number 语法严格扫描：`-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?`
@@ -371,6 +409,27 @@ mod tests {
         for good in ["0", "-1", "1.5", "1e5", "-2.5E-3"] {
             assert!(parse(good).is_ok(), "{} 应被接受", good);
         }
+    }
+
+    #[test]
+    fn surrogate_pairs_are_combined() {
+        // emoji 用 UTF-16 代理对转义时，重写必须保持原字符（config.json 会被回写）
+        let v = parse(r#"{"a":"A\ud83d\ude00B"}"#).unwrap();
+        assert_eq!(v.str_of("a"), Some("A😀B"));
+        assert_eq!(v.render(), r#"{"a":"A😀B"}"#);
+
+        // 孤立低位代理退回替换字符，不能 panic
+        let lone_low = parse(r#"{"a":"x\ude00y"}"#).unwrap();
+        assert!(lone_low.str_of("a").unwrap().contains('\u{fffd}'));
+        let lone_high = parse(r#"{"a":"x\ud83dy"}"#).unwrap();
+        assert!(lone_high.str_of("a").unwrap().contains('\u{fffd}'));
+    }
+
+    #[test]
+    fn object_top_level_check() {
+        assert!(parse("{}").unwrap().is_obj());
+        assert!(!parse("[1,2]").unwrap().is_obj());
+        assert!(!parse("\"s\"").unwrap().is_obj());
     }
 
     #[test]

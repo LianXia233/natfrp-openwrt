@@ -9,14 +9,15 @@
 //! 可从 `.bak` 恢复；三者都不成立时返回错误，由调用方放弃写入、保留原文件。
 
 use crate::json::{self, J};
+use crate::sh;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
 pub const DIR: &str = "/etc/natfrp";
 pub const PATH: &str = "/etc/natfrp/config.json";
-#[allow(dead_code)]
-pub const BAK_PATH: &str = "/etc/natfrp/config.json.bak";
+/// 跨进程写锁（`/etc/natfrp` 属 root，锁文件同样 root-only）
+pub const LOCK: &str = "/etc/natfrp/.lock";
 
 /// 配置快照。**故意放在 `/etc/natfrp` 之外**：官方包的 pre-deinstall 是
 /// `rm -rf /etc/natfrp`，升级/卸载时会把 token 与口令一起抹掉；快照留在外面，
@@ -46,7 +47,15 @@ pub fn load_from(path: &str) -> Result<J, String> {
     }
 
     match json::parse(&text) {
-        Ok(doc) => Ok(doc),
+        Ok(doc) => {
+            // 顶层不是对象时 `J::set` 会静默 no-op，“保存成功”但什么也没写，
+            // 比报错难查得多——直接当成损坏，宁可拒绝写入。
+            if doc.is_obj() {
+                Ok(doc)
+            } else {
+                recover(path, "顶层不是 JSON 对象")
+            }
+        }
         Err(e) => recover(path, &e),
     }
 }
@@ -56,24 +65,20 @@ fn recover(path: &str, why: &str) -> Result<J, String> {
     let bak = bak_of(path);
     if let Ok(text) = fs::read_to_string(&bak) {
         if let Ok(doc) = json::parse(&text) {
-            crate::sh::log(
-                "warning",
-                &format!(
+            if doc.is_obj() {
+                sh::warn(&format!(
                     "{} 解析失败（{}），已改从 {} 恢复；损坏的原文件未改动",
                     path, why, bak
-                ),
-            );
-            return Ok(doc);
+                ));
+                return Ok(doc);
+            }
         }
     }
 
-    crate::sh::log(
-        "err",
-        &format!(
-            "{} 解析失败（{}），且没有可用的备份；本次不写入，保留原文件待人工处理",
-            path, why
-        ),
-    );
+    sh::err(&format!(
+        "{} 解析失败（{}），且没有可用的备份；本次不写入，保留原文件待人工处理",
+        path, why
+    ));
     Err(format!(
         "{} 解析失败（{}）。为避免覆盖现有密钥，本次已放弃写入；\
          请检查该文件（或删除后重新保存一次以重新生成配置）",
@@ -81,8 +86,11 @@ fn recover(path: &str, why: &str) -> Result<J, String> {
     ))
 }
 
-/// 原子写入（先写临时文件再 rename），并按 0600 收权限。
-/// 覆盖前先留一份 `.bak`，供下次损坏时恢复。
+/// 原子写入（先写唯一名的临时文件再 rename），并按 0600 收权限。
+///
+/// 临时文件名带 pid：以前固定 `config.json.tmp`，两个 `natfrpctl`（procd 触发的
+/// render 与页面触发的 apply）并发时会互相顶掉——A rename 后 B 的 rename 直接
+/// ENOENT，“保存失败”但其实配置是好的。
 ///
 /// 写主配置成功后会把同一份内容镜像到 [`SNAPSHOT_PATH`]，供 `restore` 在
 /// 升级（官方包会 `rm -rf /etc/natfrp`）或误删时恢复。镜像失败只告警。
@@ -90,10 +98,30 @@ pub fn save(doc: &J) -> Result<(), String> {
     save_to(PATH, doc)
 }
 
+/// 串行化「读-改-写」。拿不到锁直接失败，不无锁硬上。
+///
+/// 先 `ensure_dir()`：锁文件就在 /etc/natfrp 里，acquire 会顺便建目录，
+/// 若不先把权限收到 0700，目录就以 umask（通常 0755）创建出来了。
+#[must_use = "锁在 Drop 时释放，不能当场丢掉"]
+pub fn lock() -> Option<sh::DirLock> {
+    ensure_dir();
+    sh::DirLock::acquire(LOCK, 40) // 最多约 2 秒
+}
+
+/// 确保凭据目录存在且为 0700。已存在的旧目录也会被收紧
+/// （上一版可能是以 0755 创建的）。
+pub fn ensure_dir() {
+    let p = Path::new(DIR);
+    if !p.exists() {
+        let _ = fs::create_dir_all(p);
+    }
+    sh::set_mode(DIR, 0o700);
+}
+
 pub fn save_to(path: &str, doc: &J) -> Result<(), String> {
-    // 备份：只在现有文件可解析时留，避免把坏内容固化成「好备份」
+    // 备份：只在现有文件可解析且是对象时才留，避免把坏内容固化成「好备份」
     if let Ok(text) = fs::read_to_string(path) {
-        if json::parse(&text).is_ok() {
+        if json::parse(&text).map(|d| d.is_obj()).unwrap_or(false) {
             let _ = fs::copy(path, bak_of(path));
         }
     }
@@ -103,10 +131,7 @@ pub fn save_to(path: &str, doc: &J) -> Result<(), String> {
 
     if path == PATH {
         if let Err(e) = write_atomic(SNAPSHOT_PATH, &body) {
-            crate::sh::log(
-                "warning",
-                &format!("写入配置快照 {} 失败: {}", SNAPSHOT_PATH, e),
-            );
+            sh::warn(&format!("写入配置快照 {} 失败: {}", SNAPSHOT_PATH, e));
         }
     }
     Ok(())
@@ -117,14 +142,21 @@ fn write_atomic(path: &str, body: &str) -> Result<(), String> {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
         _ => Path::new(DIR).to_path_buf(),
     };
-    if !dir.exists() {
+    if dir == Path::new(DIR) {
+        // 凭据目录：token、口令、私钥都在这里，统一 0700
+        ensure_dir();
+    } else if !dir.exists() {
         fs::create_dir_all(&dir).map_err(|e| format!("创建 {} 失败: {}", dir.display(), e))?;
+        sh::set_mode(&dir.display().to_string(), 0o700);
     }
 
-    let tmp = format!("{}.tmp", path);
+    let tmp = format!("{}.tmp.{}", path, std::process::id());
     fs::write(&tmp, body.as_bytes()).map_err(|e| format!("写入 {} 失败: {}", tmp, e))?;
-    set_mode(&tmp, 0o600);
-    fs::rename(&tmp, path).map_err(|e| format!("替换 {} 失败: {}", path, e))?;
+    sh::set_mode(&tmp, 0o600);
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("替换 {} 失败: {}", path, e)
+    })?;
     Ok(())
 }
 
@@ -147,23 +179,14 @@ pub fn restore_from(path: &str, snapshot: &str) -> Result<bool, String> {
 
     let doc =
         json::parse(&text).map_err(|e| format!("快照 {} 无法解析（{}），未恢复", snapshot, e))?;
+    if !doc.is_obj() {
+        return Err(format!("快照 {} 顶层不是对象，未恢复", snapshot));
+    }
 
     save_to(path, &doc)?;
-    crate::sh::log(
-        "warning",
-        &format!("{} 不存在，已从快照 {} 恢复", path, snapshot),
-    );
+    sh::warn(&format!("{} 不存在，已从快照 {} 恢复", path, snapshot));
     Ok(true)
 }
-
-#[cfg(unix)]
-fn set_mode(path: &str, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
-}
-
-#[cfg(not(unix))]
-fn set_mode(_path: &str, _mode: u32) {}
 
 pub fn set_str(doc: &mut J, key: &str, val: &str) {
     doc.set(key, J::Str(val.to_string()));
@@ -269,6 +292,49 @@ mod tests {
         assert!(restore_from(p.to_str().unwrap(), snap.to_str().unwrap()).unwrap());
         let doc = load_from(p.to_str().unwrap()).unwrap();
         assert_eq!(doc.str_of("token"), Some("SECRET"));
+    }
+
+    #[test]
+    fn non_object_top_level_is_rejected() {
+        // 顶层不是对象时 J::set 会静默 no-op：“保存成功”但字段全丢，
+        // 必须按损坏处理（能回退 .bak 就回退，否则拒绝写入）。
+        let d = tmpdir("toparray");
+        let p = d.join("config.json");
+        fs::write(&p, b"[1,2,3]").unwrap();
+        assert!(
+            load_from(p.to_str().unwrap()).is_err(),
+            "数组顶层不能当空配置"
+        );
+
+        fs::write(d.join("config.json.bak"), b"{\"token\":\"S\"}").unwrap();
+        let doc = load_from(p.to_str().unwrap()).unwrap();
+        assert_eq!(doc.str_of("token"), Some("S"));
+
+        // .bak 自己也不是对象时同样拒绝
+        fs::write(d.join("config.json.bak"), b"\"just a string\"").unwrap();
+        assert!(load_from(p.to_str().unwrap()).is_err());
+    }
+
+    #[test]
+    fn temp_files_do_not_collide_between_processes() {
+        // 固定名 .tmp 会被并发的第二个进程顶掉（旧实现会报“替换失败”）
+        let d = tmpdir("tmpname");
+        let p = d.join("config.json");
+        let other = d.join("other.json");
+        save_to(p.to_str().unwrap(), &json::parse(r#"{"a":"1"}"#).unwrap()).unwrap();
+        save_to(
+            other.to_str().unwrap(),
+            &json::parse(r#"{"b":"2"}"#).unwrap(),
+        )
+        .unwrap();
+
+        // 临时文件带 pid 后缀，不应残留任何 .tmp 中间产物
+        let leftovers: Vec<_> = fs::read_dir(&d)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "未清理的临时文件: {:?}", leftovers);
     }
 
     #[test]
