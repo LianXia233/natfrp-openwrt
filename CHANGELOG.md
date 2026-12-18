@@ -3,9 +3,51 @@
 包版本（`luci-app-natfrp`）与后端版本（`natfrpctl`）独立演进。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
-## [Unreleased]
+## [3.2.3] — 2026-12-18
+
+包 `luci-app-natfrp 3.2.3-r1` · 后端 `natfrpctl 1.3.0`
+
+### Fixed
+
+- `set-token` 没有获取跨进程写锁（`set-pass`/`render`/`apply` 都拿了）：与开机 render
+  并发时会丢更新，刚保存的访问密钥可能被旧配置写回覆盖。现与其它写路径共用同一把锁。
+- `apply` 不再忽略 `init.d` 动作失败：start/reload/stop/enable/disable 任一失败时返回
+  `ok:false` 与具体原因（此前只写日志，页面仍提示“配置已应用”）；状态体拆出 `status_json`
+  以便复用。
+- `set-pass remote` 在 `config.json` 保存失败时回滚已写入的 `remote_pass`，避免留下
+  「新明文 + 旧派生密钥」的失配状态。
+- init 脚本 `natfrpctl render >/dev/null` 把失败 JSON 一起吞掉，端口非法/隧道 ID 填错时
+  日志只剩一句无信息的 “failed to generate config.json”；现把原因写进 syslog。
+- 关闭 TLS 同时把端口改到 ≤1000 时，前端校验读的是 uci 里的旧 `webui_tls` 值会错误放行；
+  改为读取表单当前开关状态。
 
 ### Changed
+
+- WebUI 自签证书改用 ECDSA P-256（原 RSA 2048）：路由器上生成从数百毫秒~数秒降到毫秒级，
+  缩短 `render` 全程持有的配置写锁时间，避免并发 `apply` 等锁 2 秒超时；证书体积更小。
+- relay 工作线程改用固定 256 KiB 栈（原默认 2 MiB，32 并发 × 最多 3 线程虚占近 200 MiB）；
+  请求头识别改为纯字节大小写无关扫描，不再整段 `utf8_lossy().to_lowercase()` 拷贝，也不会被
+  body 里出现的 `upgrade: websocket` 字样误判。
+- `set-token` / `set-pass` 清理旧版残留在 uci 的明文键前先用 `uci show` 快照判断是否存在，
+  仅存在时才 `delete + commit`（干净状态下每次保存省 2~3 次 fork）；`inject.js` 的
+  `sign`/`digest`/`importKey` 对未知算法显式 reject，不再静默按 SHA-256 算错。
+- LuCI 轮询在标签页隐藏时暂停，切回立即刷新；`secrets` 读取失败区分无权限/配置损坏与
+  瞬时失败，仅后者在后续轮询重试；`init.d` 不再每次重启都清空 `/tmp/luci-modulecache`，
+  改为按前端文件指纹只在升级后首次启动清一次。
+- `local_addresses` 在 `ip -o addr show` 不可用时退回不带 `-o` 的 `ip addr show`，兼容
+  老 busybox 的 ip。
+- 文档同步：README 版本号与测试数（64 组）、CHANGELOG 3.2.2 的用例数与错字修正。
+
+### CI
+
+- `actions/cache@v4 → v6`（Node 24 运行时，去掉最后一个 Node 20 action）。
+- 发布说明不再硬编码 `aarch64_cortex-a53`，改为读取本次构建的 `OWRT_ARCH` / `TARGET_DIR`。
+- `scripts/build.sh`、`scripts/deploy.sh` 补回可执行位（此前 Git 里是 100644，README 的
+  `./scripts/build.sh` 克隆后直接 Permission denied）。
+- 单元测试增至 48 例（新增 `parse_private_addrs` 覆盖单行与多行 `ip` 输出），
+  `scripts/test-inject.js` 增至 64 例（新增非法算法拒绝用例）。
+
+### Changed (CI / SDK)
 
 - CI 的 SDK 下载改用 [FluxDown](https://github.com/zerx-lab/FluxDown) 分段下载器
   （`scripts/fetch-sdk.sh`），替代原先的 curl 单流方案。原因：SDK 实测 **270MB**，
@@ -44,7 +86,7 @@
   `relay`）直接授权给 rpcd。
 - `uci` 新增可选 `webui_cert_name`：给自签证书固定一个域名 SAN，LAN 地址变动不再重签。
 - `status.remote.pass_mismatch`：区分“密钥还在但明文口令丢了”这种失配状态，页面直接提示。
-- 单元测试 44 例（原 15 例）：拒绍采样、指纹、SAN 集合比对、代理头改写、注入点、
+- 单元测试 47 例（原 15 例）：拒绝采样、指纹、SAN 集合比对、代理头改写、注入点、
   锁与临时文件等均有回归覆盖；`scripts/test-inject.js` 61 例保持。
 
 ### Changed

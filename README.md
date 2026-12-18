@@ -5,10 +5,10 @@
 ### 现代化 OpenWrt 原生集成方案 · Rust 高性能后端 + 原生 LuCI JS 响应式界面 + 单包 APK 交付
 
 [![Release](https://img.shields.io/github/v/release/LianXia233/natfrp-openwrt?color=2563eb&label=Latest%20Release&logo=github&style=flat-square)](https://github.com/LianXia233/natfrp-openwrt/releases/latest)
-[![Package](https://img.shields.io/badge/Package-3.2.2--r1-0ea5e9?style=flat-square&logo=box)](https://github.com/LianXia233/natfrp-openwrt/releases/latest)
+[![Package](https://img.shields.io/badge/Package-3.2.3--r1-0ea5e9?style=flat-square&logo=box)](https://github.com/LianXia233/natfrp-openwrt/releases/latest)
 [![OpenWrt](https://img.shields.io/badge/OpenWrt-25.12%2B%20%7C%20APK-00b5e2?style=flat-square&logo=openwrt&logoColor=white)](https://openwrt.org)
 [![Platform](https://img.shields.io/badge/Arch-aarch64__cortex--a53-8b5cf6?style=flat-square&logo=arm)](#matrix)
-[![Rust Backend](https://img.shields.io/badge/Backend-natfrpctl%201.2.0-dea584?style=flat-square&logo=rust&logoColor=white)](rust/)
+[![Rust Backend](https://img.shields.io/badge/Backend-natfrpctl%201.3.0-dea584?style=flat-square&logo=rust&logoColor=white)](rust/)
 [![CI Build](https://img.shields.io/github/actions/workflow/status/LianXia233/natfrp-openwrt/build-apk.yml?branch=main&label=CI%20Build&style=flat-square&logo=github-actions&logoColor=white)](https://github.com/LianXia233/natfrp-openwrt/actions/workflows/build-apk.yml)
 [![License](https://img.shields.io/badge/License-MIT%20%7C%20AGPL--3.0-10b981?style=flat-square)](LICENSE)
 
@@ -170,8 +170,8 @@ flowchart LR
 
 | 组件名称 | 版本 | 来源与构建方式 | 作用与职责 |
 |---|---|---|---|
-| **`luci-app-natfrp`** | **`3.2.2-r1`** | 本仓库 CI 自动化流水线构建 | 单包 APK 交付封装，涵盖所有运行组件 |
-| **`natfrpctl`** | **`1.2.0`** | 本仓库 Rust 源码静态编译 | 配置管理、凭据隔离写入、证书签发、明文 Relay、状态探测 |
+| **`luci-app-natfrp`** | **`3.2.3-r1`** | 本仓库 CI 自动化流水线构建 | 单包 APK 交付封装，涵盖所有运行组件 |
+| **`natfrpctl`** | **`1.3.0`** | 本仓库 Rust 源码静态编译 | 配置管理、凭据隔离写入、证书签发、明文 Relay、状态探测 |
 | **`natfrp-service`** | **`3.1.9`** | 官方 CDN（严格锁定 sha256） | SakuraFrp 核心守护进程 |
 | **`natfrp-frpc`** | **`0.51.0-sakura-15.1`** | 官方 CDN（严格锁定 sha256） | 底层 FRP 协议穿透通信核心 |
 | **LuCI 界面** | 原生 JS | 本仓库前端源码 | 无依赖、无 Lua 兼容层的响应式页面 |
@@ -198,10 +198,10 @@ flowchart LR
 
 ```sh
 # 下载最新 APK (请替换或使用对应版本链接)
-wget https://github.com/LianXia233/natfrp-openwrt/releases/download/latest/luci-app-natfrp-3.2.2-r1.apk
+wget https://github.com/LianXia233/natfrp-openwrt/releases/download/latest/luci-app-natfrp-3.2.3-r1.apk
 
 # 执行安装 (由于是本地/CI 构建包，必须附带 --allow-untrusted 参数)
-apk add --allow-untrusted ./luci-app-natfrp-3.2.2-r1.apk
+apk add --allow-untrusted ./luci-app-natfrp-3.2.3-r1.apk
 ```
 
 > [!TIP]
@@ -212,7 +212,7 @@ apk add --allow-untrusted ./luci-app-natfrp-3.2.2-r1.apk
 >
 > # 验证 Rust 控制后端版本
 > natfrpctl version
-> # 正常输出示例: {"ok":true,"version":"1.2.0"}
+> # 正常输出示例: {"ok":true,"version":"1.3.0"}
 > ```
 
 ---
@@ -514,7 +514,7 @@ rm -rf /etc/natfrp /etc/natfrp-config.snapshot /etc/config/natfrp
 ### CI 自动化构建流水线 (`.github/workflows/build-apk.yml`)
 
 每次代码推送均会触发 GitHub Actions 严苛的自动化流水线：
-1. **Node LTS 环境检测**：执行 `node --check` 语法静态扫描与 `scripts/test-inject.js` 兼容层单元测试（含 61 组 WebCrypto 测试向量）。
+1. **Node LTS 环境检测**：执行 `node --check` 语法静态扫描与 `scripts/test-inject.js` 兼容层单元测试（含 64 组 WebCrypto 测试向量）。
 2. **Rust 官方工具链**：执行 `cargo fmt --check` 格式审查、`cargo test` 单元测试，并通过 `aarch64-unknown-linux-musl` 交叉编译全静态二进制。
 3. **上游供应链校验**：优先从官方 CDN 拉取二进制，逐一比对 `scripts/vendor-sha256.txt` 固化哈希；CDN 拉取或解包失败时自动改用 `vendor/blobs/` 内的解包存档兜底，存档同样强制校验。
 4. **OpenWrt 官方 SDK 打包**：通过 OpenWrt 官方 Snapshot SDK 构建标准 APK 包并发布 Release。
@@ -555,7 +555,7 @@ HOST=root@192.168.1.1 ./scripts/deploy.sh
 │   ├── build.sh                     # 本地交叉编译辅助脚本
 │   ├── deploy.sh                    # 路由器设备直推免打包热调试脚本
 │   ├── fetch-sdk.sh                 # FluxDown 分段下载 OpenWrt SDK（CI/本地共用）
-│   ├── test-inject.js               # WebCrypto 垫片 61 组算法测试套件
+│   ├── test-inject.js               # WebCrypto 垫片 64 组算法测试套件
 │   └── vendor-sha256.txt            # 官方守护进程与 frpc 二进制 SHA-256 钉死基线
 ├── vendor/
 │   └── blobs/arm64/                 # 上游解包二进制应急存档（CDN 失效时兜底）
