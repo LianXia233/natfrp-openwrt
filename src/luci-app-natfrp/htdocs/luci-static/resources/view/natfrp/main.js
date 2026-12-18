@@ -99,25 +99,32 @@ function readStatus() {
 
 /*
  * 口令单独取：status 不返回明文，只读会话拿不到 secrets，此时页面隐藏口令而不是报错。
- * 返回值：{ webui_pass, remote_pass }，无权限或失败时为 null。
+ * 返回带状态标记的对象，让调用方区分三类结果：
+ *   { data }        成功
+ *   { denied: true} 无权限（不必再试）
+ *   { retryable:true } 瞬时失败（rpcd 还没准备好），下次轮询可以重试
+ *   { error }       后端明确报错（如 config.json 损坏），重试无意义
  */
-function readSecrets(attempt) {
+function fetchSecrets(attempt) {
 	var n = attempt || 0;
 
 	/* 首次打开页面时 rpcd 可能还没准备好，失败一次再重试，避免误显示“需要写权限” */
 	var retry = function () {
-		return (n < 1)
-			? new Promise(function (r) { setTimeout(r, 700); }).then(function () { return readSecrets(n + 1); })
-			: null;
+		if (n >= 1)
+			return Promise.resolve({ retryable: true });
+		return new Promise(function (r) { setTimeout(r, 700); })
+			.then(function () { return fetchSecrets(n + 1); });
 	};
 
 	return execJson(CTL, [ 'secrets' ]).then(function (data) {
 		if (data && data.ok === true)
-			return data;
+			return { data: data };
+		if (data && data.ok === false)
+			return { error: data.error || '' };
 		return retry();
 	}).catch(function (err) {
 		/* 只读会话拿不到 secrets 是正常情况，别白等 700ms 再 fork 一次 */
-		return isDenied(err) ? null : retry();
+		return isDenied(err) ? { denied: true } : retry();
 	});
 }
 
@@ -197,6 +204,7 @@ return view.extend({
 		this.pendingToken = null;
 		this.pendingWebuiPass = null;
 		this.pendingRemotePass = null;
+		this.secretsRetryable = false;
 
 		m = new form.Map('natfrp', _('SakuraFrp 内网穿透'),
 			_('填写访问密钥后即可在服务端管理隧道；远程管理与 WebUI 需要额外设置密码。'));
@@ -273,6 +281,7 @@ return view.extend({
 		o.default = '1';
 		o.depends('webui', '1');
 		o.retain = true;
+		var tlsOpt = o;
 
 		o = s.option(form.Value, 'webui_port', _('监听端口'));
 		o.default = '4101';
@@ -290,8 +299,12 @@ return view.extend({
 				return _('端口范围是 1-65535');
 
 			/* 关闭 TLS 时，明文入口与守护进程各占一个端口（后者的内部端口是 port+1000），
-			   端口太小时偏移量无处可用，两者会抢同一端口 */
-			var tls = uci.get('natfrp', 'main', 'webui_tls');
+			   端口太小时偏移量无处可用，两者会抢同一端口。
+			   必须读表单里「当前」的 TLS 开关：用户可能同一次提交里关掉 TLS 又改端口，
+			   只看 uci 里的旧值会放行，直到 apply 才被后端拒绝。 */
+			var tls = (tlsOpt && tlsOpt.getUIElement && tlsOpt.getUIElement(section_id))
+				? tlsOpt.formvalue(section_id)
+				: (uci.get('natfrp', 'main', 'webui_tls') || '1');
 			if (tls === '0' && port <= 1000)
 				return _('关闭 TLS 时端口需大于 1000（1000 以内没有空间让守护进程避开明文入口）');
 			return true;
@@ -365,8 +378,16 @@ return view.extend({
 		this.loadSecrets();
 
 		poll.add(function () {
+			/* 标签页不可见时没必要每 15 秒 fork 一次 rpcd + uci show，切回来会立刻刷新 */
+			if (document.hidden)
+				return Promise.resolve();
 			return self.refresh();
 		}, POLL_INTERVAL);
+
+		document.addEventListener('visibilitychange', function () {
+			if (!document.hidden)
+				self.refresh();
+		});
 
 		/* form.Map.render() 返回 Promise，需要等表单节点就绪后再和状态卡拼装 */
 		return Promise.resolve(m.render()).then(function (formNode) {
@@ -638,11 +659,13 @@ return view.extend({
 	/* 只在口令尚未取到或明确需要刷新时调用 */
 	loadSecrets: function () {
 		var self = this;
-		return readSecrets().then(function (sec) {
-			self.secrets = sec;
+		return fetchSecrets().then(function (res) {
+			self.secrets = (res && res.data) || null;
+			/* 只有“瞬时失败”才值得在后续轮询里再试；无权限/配置损坏重试只是白 fork */
+			self.secretsRetryable = !!(res && res.retryable);
 			if (self.lastStatus)
-				self.updateCard(self.lastStatus, sec);
-			return sec;
+				self.updateCard(self.lastStatus, self.secrets);
+			return self.secrets;
 		});
 	},
 
@@ -650,6 +673,8 @@ return view.extend({
 		var self = this;
 		return readStatus().then(function (st) {
 			self.lastStatus = st;
+			if (self.secrets === null && self.secretsRetryable)
+				return self.loadSecrets().then(function () { return st; });
 			self.updateCard(st, self.secrets);
 			return st;
 		});
