@@ -38,6 +38,17 @@ const WS_IDLE: Duration = Duration::from_secs(600);
 /// 需要注入的 HTML 最大缓冲量，超过就放弃改写、原样流式转发
 const MAX_HTML: usize = 2 * 1024 * 1024;
 const CHUNK: usize = 8 * 1024;
+/// 每条连接最多 3 个线程（处理 / 读上游 / 泵 body）。默认 2 MiB 线程栈在
+/// 32 并发下会虚占近 200 MiB 虚拟内存；relay 的线程只做同步 IO，256 KiB 足够。
+const WORKER_STACK: usize = 256 * 1024;
+
+/// 以固定的小栈启动 relay 工作线程（spawn 失败时静默放弃，由调用方兜底）。
+fn spawn_worker<F: FnOnce() + Send + 'static>(f: F) -> std::io::Result<thread::JoinHandle<()>> {
+    thread::Builder::new()
+        .name("natfrp-relay".into())
+        .stack_size(WORKER_STACK)
+        .spawn(f)
+}
 
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
@@ -71,8 +82,10 @@ pub fn serve(bind: &str, upstream: &str) -> Result<(), String> {
         }
 
         let up = upstream.to_string();
-        thread::spawn(move || {
-            let _slot = Slot;
+        // 先把配额交给闭包：spawn 失败时闭包被丢弃，Slot 随之归还配额
+        let slot = Slot;
+        let _ = spawn_worker(move || {
+            let _slot = slot;
             handle(stream, &up);
         });
     }
@@ -121,11 +134,17 @@ fn handle(mut client: TcpStream, upstream: &str) {
         }
     };
 
-    let lower = String::from_utf8_lossy(&req).to_lowercase();
-    let wants_body = lower.contains("content-length:") || lower.contains("transfer-encoding:");
+    // 只在请求头里做大小写无关的字节扫描：不做整段 utf8_lossy + to_lowercase 拷贝，
+    // 也不会被 POST body 里恰好出现的 "upgrade: websocket" 之类字样误判。
+    let head_end = find(&req, b"\r\n\r\n").map(|i| i + 4).unwrap_or(req.len());
+    let head = &req[..head_end];
+    let wants_body = find_ci(head, b"content-length:").is_some()
+        || find_ci(head, b"transfer-encoding:").is_some();
+    let wants_ws = find_ci(head, b"upgrade: websocket").is_some()
+        || find_ci(head, b"upgrade:websocket").is_some();
 
     // WebSocket 必须原样转发（保留 Connection: Upgrade 与后续裸字节），不能改写头部
-    if lower.contains("upgrade: websocket") {
+    if wants_ws {
         relay_websocket(&mut client, req, to_up, from_up);
         kill(&mut child);
         return;
@@ -140,7 +159,7 @@ fn handle(mut client: TcpStream, upstream: &str) {
     // 注意 read_head 已经把请求头之后的字节一并收进 req 并转发过了，这里只补剩下的。
     if wants_body {
         if let Ok(mut reader) = client.try_clone() {
-            thread::spawn(move || {
+            let _ = spawn_worker(move || {
                 let _ = pump_body(&mut reader, &mut to_up, UP_TOTAL);
             });
         }
@@ -189,7 +208,7 @@ fn spawn_upstream(upstream: &str) -> Option<Child> {
 /// 主线程 `recv_timeout` 超时后 kill 子进程，写端关闭 → 线程自然结束，不泄漏。
 fn spawn_reader(mut src: ChildStdout) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
+    let _ = spawn_worker(move || {
         let mut buf = vec![0u8; CHUNK];
         loop {
             match src.read(&mut buf) {
@@ -478,7 +497,7 @@ fn relay_websocket(
         Ok(c) => c,
         Err(_) => return,
     };
-    let up_thread = thread::spawn(move || {
+    let up_thread = match spawn_worker(move || {
         // 不再完全关掉读超时：断掉的客户端不该永久占着连接槽
         let _ = reader.set_read_timeout(Some(WS_IDLE));
         let mut buf = [0u8; CHUNK];
@@ -494,7 +513,13 @@ fn relay_websocket(
             }
         }
         let _ = to_up.flush();
-    });
+    }) {
+        Ok(h) => h,
+        Err(_) => {
+            let _ = client.shutdown(std::net::Shutdown::Both);
+            return;
+        }
+    };
 
     let rx = spawn_reader(from_up);
     loop {
