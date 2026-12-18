@@ -45,6 +45,15 @@ for (let i = 0; i < 20; i++) {
 	const want = crypto.createHmac('sha256', 'pw').update('challenge').digest('hex');
 	check('subtle shim', want, got);
 
+	/* 未知算法必须 reject，不能静默按 SHA-256 算出一个看似正确的值 */
+	check('digest rejects non-SHA-256', 'rejected',
+		await fake.subtle.digest('SHA-512', enc.encode('x')).then(() => 'accepted', () => 'rejected'));
+	check('sign rejects non-HMAC', 'rejected',
+		await fake.subtle.sign('RSA-SHA256', key, enc.encode('x')).then(() => 'accepted', () => 'rejected'));
+	check('importKey rejects non-SHA-256 hash', 'rejected',
+		await fake.subtle.importKey('raw', enc.encode('k'), { name: 'HMAC', hash: { name: 'SHA-512' } }, false, [ 'sign' ])
+			.then(() => 'accepted', () => 'rejected'));
+
 	if (bad > 0) {
 		console.error(`FAILED ${bad}/${cases}`);
 		process.exit(1);

@@ -119,16 +119,26 @@
 		return new Uint8Array(0);
 	}
 
+	/* WebCrypto 的算法参数既可能是字符串也可能是 { name: '...' } */
+	function algoName(algo) {
+		if (!algo)
+			return '';
+		return String(typeof algo === 'string' ? algo : (algo.name || '')).toUpperCase();
+	}
+
 	function makeShim() {
 		return {
 			importKey: function (format, keyData, algo) {
-				if (format !== 'raw' || !algo || String(algo.name).toUpperCase() !== 'HMAC')
+				if (format !== 'raw' || algoName(algo) !== 'HMAC')
 					return Promise.reject(new Error('unsupported importKey'));
+				/* 只实现了 HMAC-SHA256：显式指定其他 hash 时拒绝，而不是静默算错 */
+				if (algo && algo.hash && algoName(algo.hash) && algoName(algo.hash) !== 'SHA-256')
+					return Promise.reject(new Error('unsupported hash ' + algoName(algo.hash)));
 				return Promise.resolve({ __nfHmacKey: toBytes(keyData).slice() });
 			},
 			sign: function (algo, key, data) {
-				if (!key || !key.__nfHmacKey)
-					return Promise.reject(new Error('unsupported key'));
+				if (algoName(algo) !== 'HMAC' || !key || !key.__nfHmacKey)
+					return Promise.reject(new Error('unsupported sign'));
 				var mac = hmacSha256(key.__nfHmacKey, toBytes(data));
 				return Promise.resolve(mac.buffer);
 			},
@@ -136,6 +146,8 @@
 				return Promise.reject(new Error('verify not supported'));
 			},
 			digest: function (algo, data) {
+				if (algoName(algo) !== 'SHA-256')
+					return Promise.reject(new Error('unsupported digest ' + algoName(algo)));
 				return Promise.resolve(sha256(toBytes(data)).buffer);
 			}
 		};
