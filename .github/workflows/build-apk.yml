@@ -126,7 +126,8 @@ jobs:
           components: rustfmt, clippy
 
       - name: 缓存 Cargo 依赖与构建产物
-        uses: actions/cache@v4
+        # v5+ 才是 Node 24 运行时（v4 是 node20，已按仓库规范淘汰）
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -339,7 +340,7 @@ jobs:
           generate_release_notes: ${{ github.ref_type == 'tag' }}
           files: out/*.apk
           body: |
-            aarch64_cortex-a53 单包 APK（OpenWrt 快照 / apk 包管理）。
+            ${{ env.OWRT_ARCH }} 单包 APK（OpenWrt 快照 / apk 包管理，目标 ${{ env.TARGET_DIR }}）。
 
             安装：
             ```
