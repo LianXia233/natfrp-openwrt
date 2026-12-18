@@ -57,8 +57,9 @@ start_instance() {
 	"$CTL" restore >/dev/null 2>&1 || true
 
 	# 由 natfrpctl 把 uci 配置转换成守护进程配置（含密码派生），失败则不启动
-	if ! "$CTL" render >/dev/null; then
-		log_err "failed to generate $SERVICE_CWD/config.json"
+	# 失败原因只打在 stdout 的 JSON 里，必须一并带进日志，否则排障时只剩一句无信息的失败。
+	if ! out=$("$CTL" render); then
+		log_err "failed to generate $SERVICE_CWD/config.json: $out"
 		return 1
 	fi
 
@@ -138,11 +139,23 @@ start_relay() {
 	procd_close_instance
 }
 
-start_service() {
-	# apk 升级不会执行 postinst（只跑 pre/post-upgrade，而 OpenWrt 不生成这两个钩子），
-	# 菜单/ACL 变更后缓存只能靠这里或重启清掉；成本极低，随服务启动做一次。
+# 升级后用前端文件指纹判断是否需要清 LuCI 缓存：以前每次 start/reload 都清，
+# 「保存并应用」重启一次服务就把模块缓存全废掉，下次打开页面要重新编译 JS。
+invalidate_luci_cache() {
+	local view=/www/luci-static/resources/view/natfrp/main.js
+	local cache=/tmp/natfrp-luci.stamp stamp
+	stamp=$(stat -c '%Y:%s' "$view" 2>/dev/null)
+	[ -n "$stamp" ] || return 0
+	[ "$(cat "$cache" 2>/dev/null)" = "$stamp" ] && return 0
 	rm -f /tmp/luci-indexcache.* 2>/dev/null
 	rm -rf /tmp/luci-modulecache 2>/dev/null
+	echo "$stamp" >"$cache"
+}
+
+start_service() {
+	# apk 升级不会执行 postinst（只跑 pre/post-upgrade，而 OpenWrt 不生成这两个钩子），
+	# 菜单/ACL 变更后缓存只能靠这里清掉；按前端文件指纹只在升级后的首次启动清。
+	invalidate_luci_cache
 
 	config_load natfrp
 	config_foreach start_instance natfrp
