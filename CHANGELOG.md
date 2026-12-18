@@ -3,6 +3,12 @@
 包版本（`luci-app-natfrp`）与后端版本（`natfrpctl`）独立演进。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased]
+
+### Fixed
+
+- 启动校验不再依赖 `stat`，兼容未预装该命令的精简镜像。
+
 ## [3.2.3] — 2026-12-18
 
 包 `luci-app-natfrp 3.2.3-r1` · 后端 `natfrpctl 1.3.0`

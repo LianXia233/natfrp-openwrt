@@ -21,12 +21,13 @@ log_err() {
 	_log "err" "$1"
 }
 
-# 校验二进制与本机架构匹配。结果按 inode/大小/mtime 缓存到 /tmp，
+# 校验二进制与本机架构匹配。结果按大小/修改时间缓存到 /tmp，
 # 避免每次 start/reload 都 fork 一个 20MB 的守护进程（旧实现每轮都跑一次）。
+# 指纹只用 ls+awk：部分精简镜像未装 stat，依赖它会让校验直接失败并误报架构错误。
 verify_binary() {
 	local stamp cache=/tmp/natfrp-service.ok
 	[ -x "$SERVICE_PATH" ] || return 1
-	stamp=$(stat -c '%i:%s:%Y' "$SERVICE_PATH" 2>/dev/null)
+	stamp=$(ls -l "$SERVICE_PATH" 2>/dev/null | awk '{print $5":"$6":"$7}')
 	[ -n "$stamp" ] || return 1
 	if [ "$(cat "$cache" 2>/dev/null)" = "$stamp" ]; then
 		return 0
