@@ -158,6 +158,25 @@ impl Uci {
     }
 }
 
+/// 仅当 uci 里确实存在这些旧版明文键时才删除并 commit。
+/// 旧实现每次保存都无条件 fork 两次 `uci delete` + 一次 `uci commit`，
+/// 而升级之后这些键早已不存在，属于纯浪费；这里用一次 `uci show` 快照先判定。
+fn purge_uci_keys(keys: &[&str]) -> bool {
+    let uci = Uci::new();
+    let mut found = false;
+    for key in keys {
+        if !uci.get(key).is_empty() {
+            sh::uci_delete(key);
+            found = true;
+        }
+    }
+    if found {
+        sh::uci_commit();
+        note("已从 uci 抹掉残留的明文凭据");
+    }
+    found
+}
+
 /// 口令字母表：去掉易混淆字符 l/1/O/0。
 const PWD_ALPHABET: &[u8] = b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -360,6 +379,12 @@ fn cmd_status_with(extra: &[(&str, J)]) -> i32 {
 
 /// 共用实现：调用方已经拿到 uci 快照时不要重复 fork `uci show`。
 fn cmd_status_uci(uci: &Uci, extra: &[(&str, J)]) -> i32 {
+    print(&status_json(uci, extra).render());
+    0
+}
+
+/// 状态响应体。单独拆出来供 `apply` 在服务动作失败时改写 `ok`/`error`。
+fn status_json(uci: &Uci, extra: &[(&str, J)]) -> J {
     let pid = pid_of();
 
     let (cfg, cfg_error) = match config::load() {
@@ -451,8 +476,7 @@ fn cmd_status_uci(uci: &Uci, extra: &[(&str, J)]) -> i32 {
         out.set(k, v.clone());
     }
 
-    print(&out.render());
-    0
+    out
 }
 
 /// 口令单独走一个子命令：只授予写权限的会话可执行，避免只读账号从 status 里读到明文
@@ -509,6 +533,16 @@ fn cmd_set_token(args: &[String]) -> i32 {
         }
     }
 
+    // 与 render / set-pass 抢同一把锁：否则并发的 render 拿着旧快照写回，
+    // 会把刚写入的访问密钥静默覆盖掉（读-改-写丢更新）。
+    let _lock = match config::lock() {
+        Some(l) => l,
+        None => {
+            print(&err_json("另一个 natfrpctl 正在写配置，请稍后重试"));
+            return 1;
+        }
+    };
+
     let mut cfg = match config::load() {
         Ok(c) => c,
         Err(e) => {
@@ -523,8 +557,7 @@ fn cmd_set_token(args: &[String]) -> i32 {
     }
 
     // 迁移：旧版本可能把 token 留在 uci 里
-    sh::uci_delete("main.token");
-    sh::uci_commit();
+    purge_uci_keys(&["main.token"]);
     note(if clear {
         "access token cleared"
     } else {
@@ -592,6 +625,17 @@ fn cmd_set_pass(args: &[String]) -> i32 {
         }
     };
 
+    // 旧配置里可能还有明文，顺手抹掉
+    purge_uci_keys(&["main.webui_pass", "main.remote_mgmt_pass"]);
+
+    // 远程明文口令文件先于 config.json 写入：保存失败时把旧文件还原，
+    // 避免留下「新明文 + 旧派生密钥」（或相反）的失配状态。
+    let previous_remote_pass = if which == "remote" {
+        Some(std::fs::read(REMOTE_PASS_FILE).ok())
+    } else {
+        None
+    };
+
     if which == "webui" {
         config::set_str(&mut cfg, "webui_pass", &pass);
     } else if pass.is_empty() {
@@ -613,12 +657,19 @@ fn cmd_set_pass(args: &[String]) -> i32 {
         }
     }
 
-    // 旧配置里可能还有明文，顺手抹掉
-    sh::uci_delete("main.webui_pass");
-    sh::uci_delete("main.remote_mgmt_pass");
-    sh::uci_commit();
-
     if let Err(e) = config::save(&cfg) {
+        // 回滚已写入的明文口令文件，避免留下「新明文 + 旧派生密钥」的失配状态
+        if let Some(prev) = previous_remote_pass {
+            match prev {
+                Some(bytes) => {
+                    let _ = std::fs::write(REMOTE_PASS_FILE, bytes);
+                    sh::set_mode(REMOTE_PASS_FILE, 0o600);
+                }
+                None => {
+                    let _ = std::fs::remove_file(REMOTE_PASS_FILE);
+                }
+            }
+        }
         print(&err_json(&e));
         return 1;
     }
@@ -966,40 +1017,60 @@ fn cmd_apply(args: &[String]) -> i32 {
         enabled, linked, cfg_changed, uci_dirty
     ));
 
+    let mut init_err: Option<String> = None;
+    let mut do_init = |verb: &str| {
+        let (out, ok) = sh::run(INITD, &[verb]);
+        note(&format!("service {} -> {}", verb, ok));
+        if !ok && init_err.is_none() {
+            let detail = if out.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", out)
+            };
+            init_err = Some(format!("服务 {} 失败{}", verb, detail));
+        }
+    };
+
     if enabled && !linked {
-        let (_, ok) = sh::run(INITD, &["enable"]);
-        note(&format!("service enable -> {}", ok));
+        do_init("enable");
     } else if !enabled && linked {
-        let (_, ok) = sh::run(INITD, &["disable"]);
-        note(&format!("service disable -> {}", ok));
+        do_init("disable");
     }
 
     let running = pid_of().is_some();
     let mut restarted = false;
     if !enabled {
         if running {
-            let (_, ok) = sh::run(INITD, &["stop"]);
+            do_init("stop");
             restarted = true;
-            note(&format!("service stop -> {}", ok));
         }
     } else if !running {
-        let (_, ok) = sh::run(INITD, &["start"]);
+        do_init("start");
         restarted = true;
-        note(&format!("service start -> {}", ok));
     } else if cfg_changed || uci_dirty || force_restart {
         // 配置变了才重启，避免每次保存都断流；--restart 用于只改 token 的场景
-        let (_, ok) = sh::run(INITD, &["reload"]);
+        do_init("reload");
         restarted = true;
-        note(&format!("service reload -> {}", ok));
     }
+    drop(do_init);
 
-    cmd_status_uci(
+    let mut out = status_json(
         &uci,
         &[
             ("restarted", J::Bool(restarted)),
             ("config_changed", J::Bool(cfg_changed || uci_dirty)),
         ],
-    )
+    );
+    if let Some(e) = init_err {
+        // 配置已落盘但服务动作失败：不能假装“应用成功”，要让页面明确报出来
+        sh::err(&format!("apply: {}", e));
+        out.set("ok", J::Bool(false));
+        out.set("error", J::Str(e));
+        print(&out.render());
+        return 1;
+    }
+    print(&out.render());
+    0
 }
 // ---------------------------------------------------------------- relay
 
@@ -1164,31 +1235,46 @@ fn desired_sans(host: &str, alias: &str) -> Vec<String> {
     out
 }
 
-/// 本机私网地址（`ip -o addr show scope global`，失败时用 UDP connect 探测默认出口）。
+/// 从 `ip addr show` 的输出里提取私网地址。
+fn parse_private_addrs(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        while let Some(tok) = parts.next() {
+            if tok != "inet" && tok != "inet6" {
+                continue;
+            }
+            if let Some(addr) = parts.next() {
+                let addr = addr
+                    .split('/')
+                    .next()
+                    .unwrap_or("")
+                    .split('%')
+                    .next()
+                    .unwrap_or("");
+                if is_private_addr(addr) {
+                    out.push(addr.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 本机私网地址（`ip -o addr show scope global`，失败时退回不带 `-o` 的
+/// `ip addr show`——老 busybox 的 ip 不认 `-o`；再失败用 UDP connect 探测默认出口）。
 fn local_addresses() -> Vec<String> {
     let mut out = Vec::new();
 
     let (text, ok) = sh::run("ip", &["-o", "addr", "show", "scope", "global"]);
     if ok {
-        for line in text.lines() {
-            let mut parts = line.split_whitespace();
-            while let Some(tok) = parts.next() {
-                if tok != "inet" && tok != "inet6" {
-                    continue;
-                }
-                if let Some(addr) = parts.next() {
-                    let addr = addr
-                        .split('/')
-                        .next()
-                        .unwrap_or("")
-                        .split('%')
-                        .next()
-                        .unwrap_or("");
-                    if is_private_addr(addr) {
-                        out.push(addr.to_string());
-                    }
-                }
-            }
+        out = parse_private_addrs(&text);
+    }
+
+    if out.is_empty() {
+        let (text, ok) = sh::run("ip", &["addr", "show"]);
+        if ok {
+            out = parse_private_addrs(&text);
         }
     }
 
@@ -1289,13 +1375,18 @@ fn generate_cert(sans: &[String]) -> Result<(), String> {
     let _ = std::fs::remove_file(&crt_tmp);
 
     let san = format!("subjectAltName={}", sans.join(","));
+    // 用 ECDSA P-256 而不是 RSA 2048：路由器上生成只需几毫秒，且整个
+    // ensure_webui_cert 全程持着配置写锁（DirLock 只等 2 秒），RSA 在慢设备上
+    // 可能把并发的 apply 拖到超时；EC 证书体积也更小。
     let (out, ok) = sh::run(
         "/usr/bin/openssl",
         &[
             "req",
             "-x509",
             "-newkey",
-            "rsa:2048",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
             "-sha256",
             "-nodes",
             "-keyout",
@@ -1529,6 +1620,31 @@ mod tests {
         assert!(!is_private_addr("8.8.8.8"));
         assert!(!is_private_addr("fe80::1"));
         assert!(!is_private_addr("not-an-ip"));
+    }
+
+    #[test]
+    fn parses_private_addrs_from_ip_output() {
+        // `ip -o addr show` 的单行格式
+        let oneline = "2: eth0    inet 192.168.1.1/24 brd 192.168.1.255 scope global eth0\n\
+                       2: eth0    inet6 fd00::1/64 scope global\n\
+                       2: eth0    inet6 fe80::1/64 scope link\n\
+                       1: lo    inet 127.0.0.1/8 scope host lo\n\
+                       3: wan    inet 100.64.0.2/10 scope global\n";
+        let got = parse_private_addrs(oneline);
+        assert!(got.contains(&"192.168.1.1".to_string()));
+        assert!(got.contains(&"fd00::1".to_string()));
+        assert!(got.contains(&"127.0.0.1".to_string()));
+        assert!(!got.contains(&"fe80::1".to_string()), "链路本地不进证书");
+        assert!(!got.contains(&"100.64.0.2".to_string()), "CGNAT 不进证书");
+
+        // 不带 -o 的多行格式（老 busybox 的 ip 不支持 -o 时的回退路径）
+        let multiline = "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n\
+                             inet 10.0.0.1/24 brd 10.0.0.255 scope global eth0\n\
+                             inet6 fd12:3456::1/64 scope global\n";
+        assert_eq!(
+            parse_private_addrs(multiline),
+            vec!["10.0.0.1".to_string(), "fd12:3456::1".to_string()]
+        );
     }
 
     /// 随机源本身只在 Unix 目标上存在（musl/OpenWrt）；非 Unix 平台改测纯采样逻辑。
