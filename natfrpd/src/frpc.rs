@@ -178,8 +178,8 @@ async fn run_tunnel(app: Arc<AppState>, id: u64) {
             wait_child(&app, &mut child, id, shutdown_rx.clone(), &src).await;
 
         // 回收日志转发任务
-        let _ = out_task.abort();
-        let _ = err_task.abort();
+        out_task.abort();
+        err_task.abort();
 
         // 决定是否重启（先读手动停止标记，再清理）
         let auto_stop_requested = {

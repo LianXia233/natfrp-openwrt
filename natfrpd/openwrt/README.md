@@ -11,8 +11,10 @@
 
 - natfrpd 承担原 natfrp-service 的角色: 配置管理、进程监督、日志、WebUI。
 - SakuraFrp 私有认证协议（challenge 握手）不做破解，数据面复用官方 `natfrp-frpc`。
-- config.json 字段与原版 natfrp-service 兼容，UCI 编译逻辑与原 init 脚本语义一致，
-  可与 luci-app-natfrp 互换（二选一运行，不要同时起 natfrp-service 与 natfrpd）。
+- config.json 字段与原版 natfrp-service 兼容。完整 OpenWrt 插件包见
+  `src/luci-app-natfrpd/`（UCI 命名空间 `/etc/config/natfrpd`、工作目录
+  `/etc/natfrpd`、默认端口 4102）；与 luci-app-natfrp **二选一安装**
+  （两者都管理 frpc 子进程并占用 WebUI 端口）。
 
 ## 2. 手动部署（任意 Linux/OpenWrt，含 1GB RAM 设备）
 
@@ -21,14 +23,14 @@
 install -m 0755 natfrpd /usr/bin/natfrpd
 install -m 0755 natfrp-frpc /usr/bin/natfrp-frpc   # 来自官方 luci-app-natfrp 包
 
-# 2) 工作目录与配置
-mkdir -p /etc/natfrp/tunnels
-cat > /etc/natfrp/config.json <<'EOF'
+# 2) 工作目录与配置（命名空间与插件包一致）
+mkdir -p /etc/natfrpd/tunnels
+cat > /etc/natfrpd/config.json <<'EOF'
 {
   "token": "",
   "log_file": "",
   "log_stdout": true,
-  "webui_port": 4101,
+  "webui_port": 4102,
   "webui_host": "0.0.0.0",
   "webui_pass": "",            # 首次启动后在 WebUI 设置; 或 UCI/init 写入后自动迁移
   "update_interval": -1,
@@ -36,27 +38,28 @@ cat > /etc/natfrp/config.json <<'EOF'
   "remote_management_key": ""
 }
 EOF
-chmod 600 /etc/natfrp/config.json
+chmod 600 /etc/natfrpd/config.json
 
-# 3) init 脚本 (procd)
-install -m 0755 openwrt/natfrpd.init /etc/init.d/natfrpd
+# 3) init 脚本 (procd)：推荐直接安装完整插件包 ../src/luci-app-natfrpd/
+#    （自带 init 脚本、UCI 配置、LuCI 页面与菜单）。手工部署时从插件包复制:
+install -m 0755 ../../src/luci-app-natfrpd/root/etc/init.d/natfrpd /etc/init.d/natfrpd
 /etc/init.d/natfrpd enable
 /etc/init.d/natfrpd start
 ```
 
-首次访问 `http://<设备IP>:4101` → 设置管理密码（PBKDF2 存储，≥8 字符）→ 登录。
+首次访问 `http://<设备IP>:4102` → 设置管理密码（PBKDF2 存储，≥8 字符）→ 登录。
 
-## 3. UCI 配置（与原 luci-app-natfrp 完全同名同语义）
+## 3. UCI 配置（选项与原 luci-app-natfrp 同名同语义，命名空间独立为 natfrpd）
 
 ```sh
-uci set natfrp.main.enabled='1'
-uci set natfrp.main.token='<你的访问密钥>'      # 启动后自动清除
-uci set natfrp.main.webui='1'
-uci set natfrp.main.webui_port='4101'
-uci set natfrp.main.webui_pass='<管理密码>'     # 启动后自动清除, 迁移为 PBKDF2
-uci set natfrp.main.remote_mgmt='1'
-uci set natfrp.main.remote_mgmt_pass='<E2E密码>' # 经 remote-kdf 派生后清除
-uci commit natfrp
+uci set natfrpd.main.enabled='1'
+uci set natfrpd.main.token='<你的访问密钥>'      # 启动后自动清除
+uci set natfrpd.main.webui='1'
+uci set natfrpd.main.webui_port='4102'
+uci set natfrpd.main.webui_pass='<管理密码>'     # 启动后自动清除, 迁移为 PBKDF2
+uci set natfrpd.main.remote_mgmt='1'
+uci set natfrpd.main.remote_mgmt_pass='<E2E密码>' # 经 remote-kdf 派生后清除
+uci commit natfrpd
 /etc/init.d/natfrpd restart
 ```
 

@@ -1,0 +1,17 @@
+{
+	"luci-app-natfrpd": {
+		"description": "Grant access to the natfrpd (SakuraFrp Rust variant) configuration",
+		"read": {
+			"file": {
+				"/usr/bin/natfrpd-status": [ "exec" ]
+			},
+			"uci": [ "natfrpd" ]
+		},
+		"write": {
+			"file": {
+				"/etc/init.d/natfrpd": [ "exec" ]
+			},
+			"uci": [ "natfrpd" ]
+		}
+	}
+}

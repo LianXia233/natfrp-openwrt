@@ -34,7 +34,8 @@ natfrpd/
 │   ├── index.html
 │   ├── glass.css
 │   └── app.js
-└── openwrt/       # procd init（UCI 语义与官方 luci-app-natfrp 一致）/ Makefile / 部署说明
+└── openwrt/       # 交叉编译与手工部署说明（OpenWrt 插件包见 src/luci-app-natfrpd/）
+                    # (完整 OpenWrt 插件包见 ../src/luci-app-natfrpd/)
 ```
 
 ## 构建

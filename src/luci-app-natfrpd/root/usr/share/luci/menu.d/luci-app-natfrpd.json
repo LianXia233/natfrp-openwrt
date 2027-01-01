@@ -1,0 +1,14 @@
+{
+	"admin/services/natfrpd": {
+		"title": "SakuraFrp 内网穿透 (Rust)",
+		"order": 16,
+		"action": {
+			"type": "view",
+			"path": "natfrpd/main"
+		},
+		"depends": {
+			"acl": [ "luci-app-natfrpd" ],
+			"uci": { "natfrpd": true }
+		}
+	}
+}

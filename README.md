@@ -541,7 +541,7 @@ HOST=root@192.168.1.1 ./scripts/deploy.sh
 |---|---|---|
 | WebUI | LuCI 原生 JS 视图 | **内嵌 HTML5 白色毛玻璃**（vanilla JS/CSS，编译期打包） |
 | API 面 | rpcd + LuCI 视图 | 自带 REST + WebSocket（axum/Tokio） |
-| 部署形态 | OpenWrt APK 单包 | 任意 Linux 静态单二进制（musl） |
+| 部署形态 | OpenWrt APK 单包 | OpenWrt APK 单包（`luci-app-natfrpd`）或任意 Linux 静态单二进制（musl） |
 | 密码存储 | config.json | PBKDF2-SHA256（600k 轮）哈希，明文自动迁移清零 |
 | 进程监督 | procd respawn | Tokio 监督循环（respawn + 指数退避） |
 
@@ -549,14 +549,17 @@ HOST=root@192.168.1.1 ./scripts/deploy.sh
 # 构建
 cd natfrpd && cargo build --release
 
-# 运行（兼容官方 NATFRP_SERVICE_WD / NATFRP_FRPC_PATH 环境变量）
-NATFRP_SERVICE_WD=/etc/natfrp NATFRP_FRPC_PATH=/usr/bin/natfrp-frpc \
+# 裸跑（兼容官方 NATFRP_SERVICE_WD / NATFRP_FRPC_PATH 环境变量）
+NATFRP_SERVICE_WD=/etc/natfrpd NATFRP_FRPC_PATH=/usr/bin/natfrp-frpc \
   ./target/release/natfrpd serve
-# 浏览器访问 http://<设备>:4101 → 首次引导设置密码 → 登录
+# 浏览器访问 http://<设备>:4102 → 首次引导设置密码 → 登录
 ```
 
-CLI 与官方 natfrp-service 兼容：`remote-kdf` / `-v` / `--help`；
-UCI 配置与 init 脚本语义见 `natfrpd/openwrt/`。
+CLI 与官方 natfrp-service 兼容：`remote-kdf` / `-v` / `--help`。
+
+**OpenWrt 上请直接安装插件包**：CI 会同时产出 `luci-app-natfrpd-*.apk`
+（LuCI 服务页 + procd init + UCI 命名空间 `/etc/config/natfrpd`，默认端口 4102，
+与主包二选一安装）。手工部署与交叉编译说明见 `natfrpd/openwrt/README.md`。
 
 ---
 
@@ -575,15 +578,18 @@ UCI 配置与 init 脚本语义见 `natfrpd/openwrt/`。
 │   ├── json.rs                      # 轻量高效的纯手写 JSON 解析器
 │   └── sh.rs                        # 进程派生、UCI 封装、跨进程写锁与可执行判定
 ├── src/
-│   └── luci-app-natfrp/             # 单包 APK 交付目录
-│       ├── Makefile                 # OpenWrt SDK 包构建定义、conffiles / postinst / prerm
-│       ├── htdocs/.../view/natfrp/  # LuCI 原生 JS 交互视图 (纯前端响应式实现)
-│       └── root/                    # 系统根配置挂载 (uci、init.d、menu.d、rpcd/acl.d、
-│                                    #   usr/bin 白名单脚本、lib/upgrade/keep.d 保留清单)
+│   ├── luci-app-natfrp/             # 主包 APK 交付目录（官方 service + natfrpctl）
+│   │   ├── Makefile                 # OpenWrt SDK 包构建定义、conffiles / postinst / prerm
+│   │   ├── htdocs/.../view/natfrp/  # LuCI 原生 JS 交互视图 (纯前端响应式实现)
+│   │   └── root/                    # 系统根配置挂载 (uci、init.d、menu.d、rpcd/acl.d、
+│   │                                 #   usr/bin 白名单脚本、lib/upgrade/keep.d 保留清单)
+│   └── luci-app-natfrpd/            # Rust 变体包 APK 交付目录（natfrpd + 内嵌 WebUI，
+│                                    #   LuCI 服务页，UCI /etc/config/natfrpd，端口 4102，
+│                                    #   与主包二选一安装；结构与主包同）
 ├── natfrpd/                         # 独立变体：内嵌白色毛玻璃 WebUI 的 standalone 后端
 │   ├── src/                         # Rust/Tokio + axum (REST + WebSocket，内嵌静态资源)
 │   ├── web/                         # 白色毛玻璃 HTML5 WebUI (vanilla JS/CSS，编译期内嵌)
-│   └── openwrt/                     # procd init (兼容官方 UCI 语义) / Makefile / 部署说明
+│   └── openwrt/                     # 交叉编译与手工部署说明（插件包见 src/luci-app-natfrpd/）
 ├── scripts/                         # 本地编译、调试、测试向量与哈希清单
 │   ├── build.sh                     # 本地交叉编译辅助脚本
 │   ├── deploy.sh                    # 路由器设备直推免打包热调试脚本

@@ -1,0 +1,23 @@
+#!/bin/sh
+# natfrpd-status —— 只读状态输出（JSON），供 LuCI 页面轮询。
+# 不含任何凭据；只读 ACL 仅授权本脚本，因此 read-only 会话拿不到 secrets。
+
+pid=$(pidof natfrpd 2>/dev/null | awk '{print $1}')
+enabled=$(uci -q get natfrpd.main.enabled 2>/dev/null)
+port=$(uci -q get natfrpd.main.webui_port 2>/dev/null)
+host=$(uci -q get natfrpd.main.webui_host 2>/dev/null)
+version=$(/usr/bin/natfrpd -v 2>/dev/null | head -n 1 | awk -F/ '{print $2}')
+
+[ -n "$port" ] || port=4102
+[ -n "$host" ] || host="0.0.0.0"
+
+if [ -n "$pid" ]; then
+	running=true
+else
+	running=false
+	pid=""
+fi
+
+# host 为 0.0.0.0/[::] 时页面应连本机地址，原样返回让前端判断
+printf '{"running":%s,"pid":"%s","enabled":%s,"port":%s,"host":"%s","version":"%s"}\n' \
+	"$running" "$pid" "${enabled:-0}" "$port" "$host" "${version:-unknown}"

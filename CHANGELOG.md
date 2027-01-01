@@ -7,12 +7,25 @@
 
 ### Added
 
+- `src/luci-app-natfrpd/`：独立变体的完整 OpenWrt 插件包（CI 同时产出
+  `luci-app-natfrpd-*.apk`）。含 procd init（UCI `/etc/config/natfrpd` →
+  config.json 渲染，凭据用后即焚与官方一致，`remote_mgmt_pass` 经
+  `remote-kdf` 派生）、LuCI 服务页（状态轮询 / WebUI 一键入口 / 基础开关 /
+  凭据字段）、只读状态白名单脚本 `natfrpd-status`、rpcd ACL、sysupgrade
+  保留清单（`/etc/natfrpd/config.json` 与隧道清单）。默认端口 4102，
+  与主包 `luci-app-natfrp` 二选一安装。
 - `natfrpd/`：独立变体后端（Rust/Tokio + axum），内嵌白色毛玻璃 HTML5 WebUI
   （vanilla JS/CSS，编译期打包，零前端依赖）。REST + WebSocket 等价覆盖官方
   12 个 gRPC 方法；config.json 与官方格式兼容；WebUI 密码 PBKDF2-SHA256(600k)
   哈希存储（兼容旧明文密码，加载后自动迁移清零）；frpc 进程监督（respawn +
-  指数退避）；`remote-kdf` / `-v` / `--help` CLI 兼容官方；附带 procd init
-  脚本（UCI 语义与官方 luci-app-natfrp 一致）与 OpenWrt buildroot Makefile。
+  指数退避）；`remote-kdf` / `-v` / `--help` CLI 兼容官方。
+- CI：natfrpd 纳入 fmt/clippy/test 门禁与 musl 交叉编译，SDK 打包与
+  冒烟检查（文件清单、ELF 架构核对）同时覆盖两个包，Release 同时发布双 APK。
+
+### Changed
+
+- `natfrpd/openwrt/` 精简为交叉编译与手工部署说明（init/UCI/Makefile 统一
+  移交至 `src/luci-app-natfrpd/`，避免双份漂移）。
 
 ### Fixed
 

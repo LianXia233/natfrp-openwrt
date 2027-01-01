@@ -1,0 +1,22 @@
+config natfrpd 'main'
+	option enabled '0'
+
+	# WebUI 默认对外（LAN）监听，端口与官方包错开（官方用 4101）
+	option webui '1'
+	option webui_host '0.0.0.0'
+	option webui_port '4102'
+
+	# 自动更新检查默认关闭
+	option check_update '0'
+
+	# 远程管理默认关闭；开启后 natfrpd 才接受加密的远程管理通道
+	option remote_mgmt '0'
+
+	# 注意：访问密钥(token)、WebUI 口令、远程管理口令**不预设在这里**。
+	# 在 LuCI 页面填写并保存后，init 渲染 config.json 的瞬间就会把它们
+	# 从本文件清除（用后即焚）；webui_pass 随后由 natfrpd 迁移为哈希存储。
+	#
+	# 改完本文件（或页面保存）后，用一条命令让配置生效：
+	#     uci commit natfrpd && /etc/init.d/natfrpd restart
+	#
+	# 隧道清单存放在 /etc/natfrpd/tunnels/tunnels.json（内嵌 WebUI 里管理）。

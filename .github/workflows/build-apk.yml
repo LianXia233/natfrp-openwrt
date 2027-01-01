@@ -90,6 +90,8 @@ jobs:
         run: |
           node -v
           node --check src/luci-app-natfrp/htdocs/luci-static/resources/view/natfrp/main.js
+          node --check src/luci-app-natfrpd/htdocs/luci-static/resources/view/natfrpd/main.js
+          node --check natfrpd/web/app.js
           node scripts/test-inject.js
 
       - name: 检查 init 脚本与 shell 脚本
@@ -99,6 +101,8 @@ jobs:
           for f in src/luci-app-natfrp/root/etc/init.d/natfrp \
                    src/luci-app-natfrp/root/usr/bin/natfrpctl-status \
                    src/luci-app-natfrp/root/usr/bin/natfrpctl-web \
+                   src/luci-app-natfrpd/root/etc/init.d/natfrpd \
+                   src/luci-app-natfrpd/root/usr/bin/natfrpd-status \
                    scripts/build.sh scripts/deploy.sh scripts/fetch-sdk.sh; do
             dash -n "$f" && echo "syntax ok: $f"
           done
@@ -111,9 +115,11 @@ jobs:
       - name: 校验 LuCI 元数据 JSON
         run: |
           python3 - <<'PY'
-          import json, sys
+          import json
           for f in ("src/luci-app-natfrp/root/usr/share/luci/menu.d/luci-app-natfrp.json",
-                    "src/luci-app-natfrp/root/usr/share/rpcd/acl.d/luci-app-natfrp.json"):
+                    "src/luci-app-natfrp/root/usr/share/rpcd/acl.d/luci-app-natfrp.json",
+                    "src/luci-app-natfrpd/root/usr/share/luci/menu.d/luci-app-natfrpd.json",
+                    "src/luci-app-natfrpd/root/usr/share/rpcd/acl.d/luci-app-natfrpd.json"):
               json.load(open(f, encoding="utf-8"))
               print("json ok", f)
           PY
@@ -133,19 +139,26 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             rust/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
+            natfrpd/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock', 'natfrpd/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
 
       # 与 scripts/build.sh 共用同一套命令，避免「CI 绿、本地构建方式已经不一样」
       - name: Rust 自检（fmt / clippy / 单元测试）
-        run: cd rust && cargo fmt --all -- --check
+        run: |
+          cd rust && cargo fmt --all -- --check
+          cd ../natfrpd && cargo fmt --all -- --check
 
       - name: Clippy（零告警门禁）
-        run: cd rust && cargo clippy --all-targets --locked -- -D warnings
+        run: |
+          cd rust && cargo clippy --all-targets --locked -- -D warnings
+          cd ../natfrpd && cargo clippy --all-targets --locked -- -D warnings
 
       - name: 单元测试
-        run: cd rust && cargo test --locked
+        run: |
+          cd rust && cargo test --locked
+          cd ../natfrpd && cargo test --locked
 
       - name: 用官方 Rust 工具链编译 natfrpctl
         run: |
@@ -161,17 +174,29 @@ jobs:
           cp "target/$RUST_TARGET/release/natfrpctl" \
              "../src/luci-app-natfrp/files/natfrpctl-$OWRT_ARCH"
 
+      - name: 用官方 Rust 工具链编译 natfrpd
+        run: |
+          set -euo pipefail
+          cd natfrpd
+          RUSTFLAGS="-C link-self-contained=yes -C linker=rust-lld" \
+            cargo build --release --locked --target "$RUST_TARGET"
+          mkdir -p ../src/luci-app-natfrpd/files
+          cp "target/$RUST_TARGET/release/natfrpd" \
+             "../src/luci-app-natfrpd/files/natfrpd-$OWRT_ARCH"
+
       - name: 冒烟检查产物架构（防止名字对、内容错）
         run: |
           set -euo pipefail
-          f="src/luci-app-natfrp/files/natfrpctl-$OWRT_ARCH"
-          file "$f"
-          # ELF e_machine 偏移 18（小端 2 字节）：0xB7=AArch64、0x3E=x86-64、0x28=ARM、0x03=i386
-          machine=$(python3 -c "import struct,sys;d=open('$f','rb').read(20);print(hex(struct.unpack_from('<H',d,18)[0]))")
-          case "$OWRT_ARCH:$machine" in
-            aarch64:0xb7|x86_64:0x3e|arm:0x28|i386:0x3) echo "架构匹配：$OWRT_ARCH <- $machine" ;;
-            *) echo "::error::$f 的 ELF 机器码是 $machine，与 arch=$OWRT_ARCH 不符"; exit 1 ;;
-          esac
+          for f in "src/luci-app-natfrp/files/natfrpctl-$OWRT_ARCH" \
+                   "src/luci-app-natfrpd/files/natfrpd-$OWRT_ARCH"; do
+            file "$f"
+            # ELF e_machine 偏移 18（小端 2 字节）：0xB7=AArch64、0x3E=x86-64、0x28=ARM、0x03=i386
+            machine=$(python3 -c "import struct,sys;d=open('$f','rb').read(20);print(hex(struct.unpack_from('<H',d,18)[0]))")
+            case "$OWRT_ARCH:$machine" in
+              aarch64:0xb7|x86_64:0x3e|arm:0x28|i386:0x3) echo "架构匹配：$OWRT_ARCH <- $machine" ;;
+              *) echo "::error::$f 的 ELF 机器码是 $machine，与 arch=$OWRT_ARCH 不符"; exit 1 ;;
+            esac
+          done
 
       # ------------------------------------------------------------ 二进制
       - name: 校验仓库存档的兜底二进制
@@ -256,7 +281,11 @@ jobs:
 
           cp /tmp/vendor/natfrp-service /tmp/vendor/natfrp-frpc \
              "src/luci-app-natfrp/files/blobs/$BLOB_ARCH/"
-          ls -l "src/luci-app-natfrp/files/blobs/$BLOB_ARCH"
+          # natfrpd 变体只需要官方数据面 frpc（natfrpd 本体是自编译的 Rust 二进制）
+          mkdir -p "src/luci-app-natfrpd/files/blobs/$BLOB_ARCH"
+          cp /tmp/vendor/natfrp-frpc "src/luci-app-natfrpd/files/blobs/$BLOB_ARCH/"
+          ls -l "src/luci-app-natfrp/files/blobs/$BLOB_ARCH" \
+                "src/luci-app-natfrpd/files/blobs/$BLOB_ARCH"
 
       # ---------------------------------------------------------------- SDK
       # 踩过的坑（run #25/#26/#27）：SDK 实际有 **270MB**，downloads.openwrt.org
@@ -279,10 +308,11 @@ jobs:
           cd "$SDK_DIR"
           # 先生成 .config，否则 make 会去开交互式 menuconfig（CI 里没有终端）
           make defconfig
-          make package/luci-app-natfrp/compile -j"$(nproc)" V=s
+          make package/luci-app-natfrp/compile package/luci-app-natfrpd/compile -j"$(nproc)" V=s
           mkdir -p "$GITHUB_WORKSPACE/out"
           # 只收我们自己的包，别把 SDK 里的 libc/libgcc 一起带上
           find bin -name 'luci-app-natfrp-*.apk' -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
+          find bin -name 'luci-app-natfrpd-*.apk' -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
           ls -l "$GITHUB_WORKSPACE/out"
 
       # 打包成功不等于装得上：解包 APK 核对文件清单与包内二进制架构。
@@ -293,32 +323,48 @@ jobs:
       - name: 冒烟检查 APK 内容
         run: |
           set -euo pipefail
-          apk=$(ls out/*.apk | head -1)
-          test -n "$apk" || { echo "::error::没有产出 APK"; exit 1; }
           APK_TOOL="$SDK_DIR/staging_dir/host/bin/apk"
           test -x "$APK_TOOL" || { echo "::error::找不到 SDK 的 apk 工具：$APK_TOOL"; exit 1; }
 
-          echo "== 解包 APK"
-          rm -rf /tmp/apk-check && mkdir -p /tmp/apk-check
-          "$APK_TOOL" extract --allow-untrusted --destination /tmp/apk-check "$apk"
-          ( cd /tmp/apk-check && find . -type f | sort ) | tee /tmp/apk-files.txt
+          check_apk() {
+            local apk="$1"; shift
+            test -n "$apk" || { echo "::error::没有产出 APK"; exit 1; }
 
-          echo "== 关键文件清单"
-          for need in usr/bin/natfrpctl usr/bin/natfrpctl-status usr/bin/natfrpctl-web \
-                     usr/bin/natfrp-service usr/bin/natfrp-frpc etc/init.d/natfrp \
-                     lib/upgrade/keep.d/luci-app-natfrp \
-                     usr/share/rpcd/acl.d/luci-app-natfrp.json \
-                     www/luci-static/resources/view/natfrp/main.js; do
-            grep -qx "./$need" /tmp/apk-files.txt || { echo "::error::APK 缺少 $need"; exit 1; }
-          done
+            echo "== 解包 $apk"
+            rm -rf /tmp/apk-check && mkdir -p /tmp/apk-check
+            "$APK_TOOL" extract --allow-untrusted --destination /tmp/apk-check "$apk"
+            ( cd /tmp/apk-check && find . -type f | sort ) | tee /tmp/apk-files.txt
 
-          echo "== 包内 natfrpctl 架构（防止打包串架构）"
-          f=/tmp/apk-check/usr/bin/natfrpctl
+            echo "== 关键文件清单"
+            for need in "$@"; do
+              grep -qx "./$need" /tmp/apk-files.txt || { echo "::error::APK 缺少 $need"; exit 1; }
+            done
+          }
+
+          # 主包：官方 service + natfrpctl 后端 + LuCI 页面
+          check_apk "$(ls out/luci-app-natfrp-*.apk | head -1)" \
+            usr/bin/natfrpctl usr/bin/natfrpctl-status usr/bin/natfrpctl-web \
+            usr/bin/natfrp-service usr/bin/natfrp-frpc etc/init.d/natfrp \
+            lib/upgrade/keep.d/luci-app-natfrp \
+            usr/share/rpcd/acl.d/luci-app-natfrp.json \
+            www/luci-static/resources/view/natfrp/main.js
+
+          # Rust 变体包：natfrpd 本体 + 官方 frpc 数据面 + LuCI 服务页
+          check_apk "$(ls out/luci-app-natfrpd-*.apk | head -1)" \
+            usr/bin/natfrpd usr/bin/natfrp-frpc usr/bin/natfrpd-status \
+            etc/init.d/natfrpd etc/config/natfrpd \
+            lib/upgrade/keep.d/luci-app-natfrpd \
+            usr/share/rpcd/acl.d/luci-app-natfrpd.json \
+            usr/share/luci/menu.d/luci-app-natfrpd.json \
+            www/luci-static/resources/view/natfrpd/main.js
+
+          echo "== 包内 natfrpd 架构（防止打包串架构）"
+          f=/tmp/apk-check/usr/bin/natfrpd
           file "$f"
           machine=$(python3 -c "import struct;d=open('$f','rb').read(20);print(hex(struct.unpack_from('<H',d,18)[0]))")
           case "$OWRT_ARCH:$machine" in
             aarch64:0xb7|x86_64:0x3e|arm:0x28|i386:0x3) echo "架构匹配：$OWRT_ARCH <- $machine" ;;
-            *) echo "::error::APK 内 natfrpctl 的 ELF 机器码 $machine 与 arch=$OWRT_ARCH 不符"; exit 1 ;;
+            *) echo "::error::APK 内 natfrpd 的 ELF 机器码 $machine 与 arch=$OWRT_ARCH 不符"; exit 1 ;;
           esac
 
       - name: 上传产物
@@ -340,16 +386,22 @@ jobs:
           generate_release_notes: ${{ github.ref_type == 'tag' }}
           files: out/*.apk
           body: |
-            ${{ env.OWRT_ARCH }} 单包 APK（OpenWrt 快照 / apk 包管理，目标 ${{ env.TARGET_DIR }}）。
+            ${{ env.OWRT_ARCH }} APK ×2（OpenWrt 快照 / apk 包管理，目标 ${{ env.TARGET_DIR }}）。
+
+            - **luci-app-natfrp**：官方 natfrp-service + natfrpctl 后端 + LuCI 页面。
+            - **luci-app-natfrpd**：Rust 变体 natfrpd（内嵌白色毛玻璃 WebUI，端口 4102），
+              config.json 与官方兼容；与主包**二选一安装**。
 
             安装：
             ```
             apk add --allow-untrusted ./luci-app-natfrp-*.apk
+            # 或（Rust 变体）
+            apk add --allow-untrusted ./luci-app-natfrpd-*.apk
             ```
             安装后到「服务 → SakuraFrp 内网穿透」填写访问密钥。
 
-            **WebUI 默认走 HTTPS**（自签名证书，页面有「下载证书」按钮）。需要明文入口时
+            **主包 WebUI 默认走 HTTPS**（自签名证书，页面有「下载证书」按钮）。需要明文入口时
             在页面关闭 TLS，并确认设备装了 `openssl-util`（包依赖已声明）。
 
-            **凭据保存在 `/etc/natfrp`（0700/0600），已加入 sysupgrade 保留清单**；
-            访问密钥与两个口令都不再写进 `/etc/config/natfrp`。
+            **凭据保存在 /etc/natfrp 或 /etc/natfrpd（0700/0600），已加入 sysupgrade 保留清单**；
+            访问密钥与口令都不写进 /etc/config。
