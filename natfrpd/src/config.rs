@@ -1,6 +1,6 @@
 //! config.json —— 与原版 natfrp-service 格式兼容
 //!
-//! 原版字段（逆向自 init 脚本与二进制）:
+//! 原版字段（与官方 natfrp-service config.json 对齐）:
 //!   token, log_file, log_stdout, webui_port(-1=禁用), webui_host,
 //!   webui_pass, update_interval, remote_management, remote_management_key
 //! 重写版新增:

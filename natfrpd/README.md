@@ -28,7 +28,7 @@ natfrpd/
 │   ├── kdf.rs     # remote-kdf 兼容子命令
 │   ├── state.rs   # 隧道模型 / 日志环形缓冲(2000) / 运行态
 │   ├── frpc.rs    # frpc 进程监督（respawn + 指数退避，等价 procd respawn 语义）
-│   ├── api.rs     # REST + WS（对应官方 NatfrpService 12 个 gRPC 方法，见 docs/REVERSE.md）
+│   ├── api.rs     # REST + WS（等价覆盖官方 NatfrpService 12 个 gRPC 方法）
 │   └── web.rs     # include_dir 内嵌静态资源
 ├── web/           # 白色毛玻璃 WebUI（vanilla JS/CSS，编译期内嵌）
 │   ├── index.html

@@ -7,10 +7,6 @@
 
 ### Added
 
-- `docs/REVERSE.md`：官方 `luci-app-natfrp` 3.1.9 完整逆向分析报告——ipk/control 结构、
-  LuCI 层（controller/cbi/状态模板）、init.d 的 UCI→config.json 编译语义（凭据用后即焚）、
-  natfrp-service 的 gRPC `NatfrpService` 12 方法清单、WS-Mux 帧协议（protobuf 字段表）、
-  远程管理通道（XSalsa20-Poly1305 secretbox + KDF）、上游 API 端点与 frpc 状态机。
 - `natfrpd/`：独立变体后端（Rust/Tokio + axum），内嵌白色毛玻璃 HTML5 WebUI
   （vanilla JS/CSS，编译期打包，零前端依赖）。REST + WebSocket 等价覆盖官方
   12 个 gRPC 方法；config.json 与官方格式兼容；WebUI 密码 PBKDF2-SHA256(600k)
