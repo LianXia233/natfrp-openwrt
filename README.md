@@ -21,6 +21,7 @@
   <a href="#quickstart"><b>安装指引</b></a> •
   <a href="#config"><b>配置与命令</b></a> •
   <a href="#security"><b>安全架构</b></a> •
+  <a href="#standalone"><b>独立变体</b></a> •
   <a href="#troubleshooting"><b>排障诊断</b></a> •
   <a href="https://github.com/LianXia233/natfrp-openwrt/releases/latest"><b>下载最新 APK</b></a>
 </p>
@@ -531,6 +532,35 @@ HOST=root@192.168.1.1 ./scripts/deploy.sh
 
 ---
 
+## 🌐 独立变体 natfrpd：内嵌白色毛玻璃 WebUI <a id="standalone"></a>
+
+> 面向**不依赖 LuCI** 的场景（Debian 容器 / 旁路由 / 纯 WebUI 管理）的并行实现变体，
+> 与主项目共享"数据面复用官方 frpc、凭据用后即焚"的设计原则，**两者不可同时运行**。
+
+| | 主项目 `natfrpctl` | 独立变体 `natfrpd` |
+|---|---|---|
+| WebUI | LuCI 原生 JS 视图 | **内嵌 HTML5 白色毛玻璃**（vanilla JS/CSS，编译期打包） |
+| API 面 | rpcd + LuCI 视图 | 自带 REST + WebSocket（axum/Tokio） |
+| 部署形态 | OpenWrt APK 单包 | 任意 Linux 静态单二进制（musl） |
+| 密码存储 | config.json | PBKDF2-SHA256（600k 轮）哈希，明文自动迁移清零 |
+| 进程监督 | procd respawn | Tokio 监督循环（respawn + 指数退避） |
+
+```sh
+# 构建
+cd natfrpd && cargo build --release
+
+# 运行（兼容官方 NATFRP_SERVICE_WD / NATFRP_FRPC_PATH 环境变量）
+NATFRP_SERVICE_WD=/etc/natfrp NATFRP_FRPC_PATH=/usr/bin/natfrp-frpc \
+  ./target/release/natfrpd serve
+# 浏览器访问 http://<设备>:4101 → 首次引导设置密码 → 登录
+```
+
+CLI 与官方 natfrp-service 兼容：`remote-kdf` / `-v` / `--help`；
+UCI 配置与 init 脚本语义见 `natfrpd/openwrt/`。逆向分析全记录见 [`docs/REVERSE.md`](docs/REVERSE.md)
+（ipk 结构 / LuCI 层 / procd 编译逻辑 / WS-Mux 帧协议 / protobuf 字段表 / 上游 API 端点）。
+
+---
+
 ## 📂 仓库目录结构 <a id="structure"></a>
 
 ```text
@@ -551,6 +581,12 @@ HOST=root@192.168.1.1 ./scripts/deploy.sh
 │       ├── htdocs/.../view/natfrp/  # LuCI 原生 JS 交互视图 (纯前端响应式实现)
 │       └── root/                    # 系统根配置挂载 (uci、init.d、menu.d、rpcd/acl.d、
 │                                    #   usr/bin 白名单脚本、lib/upgrade/keep.d 保留清单)
+├── natfrpd/                         # 独立变体：内嵌白色毛玻璃 WebUI 的 standalone 后端
+│   ├── src/                         # Rust/Tokio + axum (REST + WebSocket，内嵌静态资源)
+│   ├── web/                         # 白色毛玻璃 HTML5 WebUI (vanilla JS/CSS，编译期内嵌)
+│   └── openwrt/                     # procd init (兼容官方 UCI 语义) / Makefile / 部署说明
+├── docs/
+│   └── REVERSE.md                   # 官方 luci-app-natfrp 3.1.9 完整逆向分析报告
 ├── scripts/                         # 本地编译、调试、测试向量与哈希清单
 │   ├── build.sh                     # 本地交叉编译辅助脚本
 │   ├── deploy.sh                    # 路由器设备直推免打包热调试脚本

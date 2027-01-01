@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- `docs/REVERSE.md`：官方 `luci-app-natfrp` 3.1.9 完整逆向分析报告——ipk/control 结构、
+  LuCI 层（controller/cbi/状态模板）、init.d 的 UCI→config.json 编译语义（凭据用后即焚）、
+  natfrp-service 的 gRPC `NatfrpService` 12 方法清单、WS-Mux 帧协议（protobuf 字段表）、
+  远程管理通道（XSalsa20-Poly1305 secretbox + KDF）、上游 API 端点与 frpc 状态机。
+- `natfrpd/`：独立变体后端（Rust/Tokio + axum），内嵌白色毛玻璃 HTML5 WebUI
+  （vanilla JS/CSS，编译期打包，零前端依赖）。REST + WebSocket 等价覆盖官方
+  12 个 gRPC 方法；config.json 与官方格式兼容；WebUI 密码 PBKDF2-SHA256(600k)
+  哈希存储（兼容旧明文密码，加载后自动迁移清零）；frpc 进程监督（respawn +
+  指数退避）；`remote-kdf` / `-v` / `--help` CLI 兼容官方；附带 procd init
+  脚本（UCI 语义与官方 luci-app-natfrp 一致）与 OpenWrt buildroot Makefile。
+
 ### Fixed
 
 - 启动校验不再依赖 `stat`，兼容未预装该命令的精简镜像。

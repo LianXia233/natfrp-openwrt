@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>natfrpd · 内网穿透控制台</title>
+<link rel="stylesheet" href="glass.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='42' fill='%23ffffff' opacity='0.85'/%3E%3Cpath d='M30 62 L50 30 L70 62' stroke='%235b8def' stroke-width='8' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<!-- 背景装饰光斑（毛玻璃质感来源） -->
+<div class="bg-blobs" aria-hidden="true">
+  <div class="blob b1"></div>
+  <div class="blob b2"></div>
+  <div class="blob b3"></div>
+</div>
+
+<!-- 登录层 -->
+<div id="auth-layer" class="auth-layer hidden">
+  <div class="glass-card auth-card">
+    <div class="brand">
+      <div class="brand-mark">N</div>
+      <div>
+        <h1>natfrpd</h1>
+        <p class="brand-sub">内网穿透控制台</p>
+      </div>
+    </div>
+    <div id="auth-error" class="auth-error hidden"></div>
+    <div id="setup-hint" class="setup-hint hidden">首次使用，请设置管理密码（至少 8 个字符）</div>
+    <input id="auth-pass" type="password" class="glass-input" placeholder="管理密码"
+           autocomplete="current-password" maxlength="128">
+    <button id="auth-btn" class="glass-btn primary full">进入控制台</button>
+    <p class="auth-foot">Rust + Tokio 驱动 · 内嵌 WebUI</p>
+  </div>
+</div>
+
+<!-- 主界面 -->
+<div id="app-layer" class="app-layer hidden">
+  <header class="topbar glass-bar">
+    <div class="topbar-left">
+      <div class="brand-mark small">N</div>
+      <span class="topbar-title">natfrpd</span>
+      <span id="svc-badge" class="badge">检测中</span>
+    </div>
+    <nav class="topbar-nav">
+      <button class="nav-btn active" data-page="overview">概览</button>
+      <button class="nav-btn" data-page="tunnels">隧道</button>
+      <button class="nav-btn" data-page="logs">日志</button>
+      <button class="nav-btn" data-page="settings">设置</button>
+    </nav>
+    <div class="topbar-right">
+      <button id="logout-btn" class="glass-btn subtle">退出</button>
+    </div>
+  </header>
+
+  <main class="content">
+    <!-- 概览 -->
+    <section id="page-overview" class="page active">
+      <div class="stat-grid">
+        <div class="glass-card stat-card">
+          <span class="stat-label">服务状态</span>
+          <span id="ov-svc" class="stat-value">—</span>
+          <span id="ov-svc-sub" class="stat-sub"></span>
+        </div>
+        <div class="glass-card stat-card">
+          <span class="stat-label">运行隧道</span>
+          <span id="ov-tunnels" class="stat-value">0 / 0</span>
+          <span class="stat-sub">running / total</span>
+        </div>
+        <div class="glass-card stat-card">
+          <span class="stat-label">frpc</span>
+          <span id="ov-frpc" class="stat-value">—</span>
+          <span id="ov-frpc-sub" class="stat-sub"></span>
+        </div>
+        <div class="glass-card stat-card">
+          <span class="stat-label">服务运行时长</span>
+          <span id="ov-uptime" class="stat-value">—</span>
+          <span class="stat-sub">uptime</span>
+        </div>
+      </div>
+      <div class="glass-card wide-card">
+        <h2>隧道状态</h2>
+        <div id="ov-tunnel-list" class="mini-tunnel-list">
+          <p class="empty-hint">暂无隧道，前往「隧道」页添加</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 隧道 -->
+    <section id="page-tunnels" class="page">
+      <div class="section-head">
+        <h2>隧道管理</h2>
+        <button id="tunnel-add-btn" class="glass-btn primary">+ 新建隧道</button>
+      </div>
+      <div id="tunnel-list" class="tunnel-list"></div>
+    </section>
+
+    <!-- 日志 -->
+    <section id="page-logs" class="page">
+      <div class="section-head">
+        <h2>实时日志</h2>
+        <div class="log-actions">
+          <label class="glass-check"><input type="checkbox" id="log-autoscroll" checked> 自动滚动</label>
+          <button id="log-clear" class="glass-btn subtle">清空</button>
+        </div>
+      </div>
+      <div class="glass-card log-card">
+        <div id="log-view" class="log-view"></div>
+      </div>
+    </section>
+
+    <!-- 设置 -->
+    <section id="page-settings" class="page">
+      <div class="glass-card wide-card">
+        <h2>访问密钥与远程管理</h2>
+        <div class="form-row">
+          <label>访问密钥 (token)</label>
+          <input id="set-token" type="password" class="glass-input" placeholder="留空保持不变">
+          <p class="form-hint">SakuraFrp 访问密钥，保存后立即写入 config.json（0600）</p>
+        </div>
+        <div class="form-row">
+          <label>远程管理</label>
+          <div class="glass-check"><input type="checkbox" id="set-rmgmt"> 启用远程管理</div>
+        </div>
+        <div class="form-row">
+          <label>E2E 密码</label>
+          <input id="set-rmgmt-pass" type="password" class="glass-input" placeholder="留空保持不变（至少 8 字符）">
+          <p class="form-hint">保存时经 remote-kdf 派生为密钥，明文不落盘</p>
+        </div>
+        <div class="glass-sep"></div>
+        <h2>WebUI</h2>
+        <div class="form-grid">
+          <div class="form-row">
+            <label>监听端口</label>
+            <input id="set-port" type="number" class="glass-input" min="0" max="65535">
+            <p class="form-hint">0 = 禁用，重启服务后生效</p>
+          </div>
+          <div class="form-row">
+            <label>监听地址</label>
+            <input id="set-host" type="text" class="glass-input" placeholder="0.0.0.0">
+          </div>
+        </div>
+        <div class="form-row">
+          <label>WebUI 密码</label>
+          <input id="set-webui-pass" type="password" class="glass-input" placeholder="留空保持不变（至少 8 字符）">
+          <p class="form-hint">以 PBKDF2-SHA256（600k 轮）派生存储，明文不落盘</p>
+        </div>
+        <div class="form-row">
+          <label>自动更新检查</label>
+          <select id="set-update" class="glass-input">
+            <option value="-1">禁用 (-1)</option>
+            <option value="604800">每周 (604800s)</option>
+          </select>
+        </div>
+        <button id="set-save" class="glass-btn primary">保存设置</button>
+      </div>
+      <div class="glass-card wide-card danger-card">
+        <h2>服务控制</h2>
+        <p class="form-hint">关闭服务会停止所有 frpc 隧道进程</p>
+        <button id="svc-shutdown" class="glass-btn danger">关闭 natfrpd 服务</button>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- 隧道编辑弹窗 -->
+<div id="tunnel-modal" class="modal-layer hidden">
+  <div class="glass-card modal-card">
+    <div class="section-head">
+      <h2 id="tunnel-modal-title">新建隧道</h2>
+      <button id="tunnel-modal-close" class="glass-btn subtle">✕</button>
+    </div>
+    <input type="hidden" id="t-id">
+    <div class="form-grid">
+      <div class="form-row">
+        <label>名称</label>
+        <input id="t-name" type="text" class="glass-input" placeholder="web-1">
+      </div>
+      <div class="form-row">
+        <label>类型</label>
+        <select id="t-type" class="glass-input">
+          <option value="tcp">TCP</option>
+          <option value="udp">UDP</option>
+          <option value="http">HTTP</option>
+          <option value="https">HTTPS</option>
+          <option value="stcp">STCP（安全隧道）</option>
+        </select>
+      </div>
+      <div class="form-row">
+        <label>服务器地址</label>
+        <input id="t-addr" type="text" class="glass-input" placeholder="frp.example.com">
+      </div>
+      <div class="form-row">
+        <label>服务器端口</label>
+        <input id="t-sport" type="number" class="glass-input" value="7000" min="1" max="65535">
+      </div>
+      <div class="form-row">
+        <label>服务器 token</label>
+        <input id="t-authtoken" type="password" class="glass-input" placeholder="留空保持不变">
+      </div>
+      <div class="form-row">
+        <label>本地地址</label>
+        <input id="t-lip" type="text" class="glass-input" value="127.0.0.1">
+      </div>
+      <div class="form-row">
+        <label>本地端口</label>
+        <input id="t-lport" type="number" class="glass-input" min="1" max="65535">
+      </div>
+      <div class="form-row" data-for="tcp,udp">
+        <label>远程端口</label>
+        <input id="t-rport" type="number" class="glass-input" min="1" max="65535">
+      </div>
+      <div class="form-row" data-for="http,https">
+        <label>自定义域名（逗号分隔）</label>
+        <input id="t-domains" type="text" class="glass-input" placeholder="a.example.com,b.example.com">
+      </div>
+      <div class="form-row" data-for="http,https">
+        <label>子域名</label>
+        <input id="t-subdomain" type="text" class="glass-input" placeholder="myservice">
+      </div>
+    </div>
+    <div class="form-row checks">
+      <label class="glass-check"><input type="checkbox" id="t-enabled" checked> 隧道启用</label>
+      <label class="glass-check"><input type="checkbox" id="t-restart" checked> 崩溃自动重启</label>
+    </div>
+    <div id="tunnel-modal-error" class="auth-error hidden"></div>
+    <button id="tunnel-save" class="glass-btn primary full">保存</button>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
